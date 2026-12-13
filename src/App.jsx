@@ -14,7 +14,14 @@ import ProfileView from './components/ProfileView';
 import RestTimerBar from './components/RestTimerBar';
 import Toast from './components/Toast';
 import TrainingView, { REST_PRESETS } from './components/TrainingView';
-import { loadDeepSeekApiKey, saveDeepSeekApiKey } from './utils/deepseek';
+import {
+  loadCoachProfile,
+  loadDeepSeekApiKey,
+  mergeCoachProfile,
+  saveCoachProfile,
+  saveDeepSeekApiKey,
+  shouldShowCoachOnboardingBanner,
+} from './utils/deepseek';
 import {
   loadDietHistory,
   loadDietTargets,
@@ -82,7 +89,12 @@ export default function App() {
 
   // DeepSeek API Key 独立存储（固定键 MY_FITNESS_DS_API_KEY，严禁写入备份 JSON）
   const [deepseekApiKey, setDeepseekApiKey] = useState(() => loadDeepSeekApiKey());
-  const [isAiCoachOpen, setIsAiCoachOpen] = useState(false);
+  const [coachProfile, setCoachProfile] = useState(() => loadCoachProfile());
+  const [aiCoachState, setAiCoachState] = useState({
+    isOpen: false,
+    initialMode: 'chat', // 'chat' | 'plan'
+    startWizard: false,
+  });
   const [aiDietState, setAiDietState] = useState({
     isOpen: false,
     mode: 'meal', // 'meal' | 'target'
@@ -654,7 +666,7 @@ export default function App() {
 
   const handleGoConfigureKey = useCallback(() => {
     setAiKeyPromptOpen(false);
-    setIsAiCoachOpen(false);
+    setAiCoachState((prev) => ({ ...prev, isOpen: false }));
     setAiDietState((prev) => ({ ...prev, isOpen: false }));
     setFoodPickerState((prev) => ({ ...prev, isOpen: false }));
     setSession((prev) => ({ ...prev, activeTab: 'profile' }));
@@ -666,8 +678,28 @@ export default function App() {
       setAiKeyPromptOpen(true);
       return;
     }
-    setIsAiCoachOpen(true);
+    setAiCoachState({ isOpen: true, initialMode: 'chat', startWizard: false });
   }, [deepseekApiKey]);
+
+  const handleStartCoachOnboarding = useCallback(() => {
+    setAiCoachState({ isOpen: true, initialMode: 'plan', startWizard: true });
+  }, []);
+
+  const handleDismissCoachOnboarding = useCallback(() => {
+    setCoachProfile((prev) => {
+      const merged = mergeCoachProfile(prev, { bannerDismissed: true });
+      saveCoachProfile(merged);
+      return merged;
+    });
+  }, []);
+
+  const handleCoachProfileUpdated = useCallback((nextProfile) => {
+    if (nextProfile && typeof nextProfile === 'object') {
+      setCoachProfile(nextProfile);
+    } else {
+      setCoachProfile(loadCoachProfile());
+    }
+  }, []);
 
   const handleOpenAiDietGuarded = useCallback(
     (mode = 'meal') => {
@@ -1095,6 +1127,11 @@ export default function App() {
     : '';
   const tutorialNoteValue = tutorialNoteKey ? exerciseNotes[tutorialNoteKey] || '' : '';
 
+  const showCoachOnboarding = useMemo(
+    () => shouldShowCoachOnboardingBanner(coachProfile),
+    [coachProfile]
+  );
+
   return (
     <div className="min-h-dvh w-full bg-[#050608] text-zinc-100">
       <Toast toast={toast} />
@@ -1113,9 +1150,13 @@ export default function App() {
             hasTemplateDiff={hasTemplateDiff}
             defaultRestSeconds={session.defaultRestSeconds}
             hasActiveTimer={hasActiveTimer}
+            showCoachOnboarding={showCoachOnboarding}
+            hasApiKey={Boolean(String(deepseekApiKey || '').trim())}
             onSelectPlan={handleSelectPlan}
             onOpenPlanManager={() => setIsPlanManagerOpen(true)}
             onOpenAiCoach={handleOpenAiCoachGuarded}
+            onStartCoachOnboarding={handleStartCoachOnboarding}
+            onDismissCoachOnboarding={handleDismissCoachOnboarding}
             onCycleDefaultRest={handleCycleDefaultRest}
             onUpdateSet={handleUpdateSet}
             onToggleSetComplete={handleToggleSetComplete}
@@ -1310,7 +1351,9 @@ export default function App() {
 
         {/* AI 训练教练底部抽屉 */}
         <AiCoachModal
-          isOpen={isAiCoachOpen}
+          isOpen={aiCoachState.isOpen}
+          initialMode={aiCoachState.initialMode}
+          startWithWizard={aiCoachState.startWizard}
           apiKey={deepseekApiKey}
           workoutPlans={workoutPlans}
           activePlan={activePlan}
@@ -1322,8 +1365,11 @@ export default function App() {
           onReplaceAllPlans={handleAiReplaceAllPlans}
           onCreatePlans={handleAiCreatePlans}
           onApplyToCurrentPlan={handleAiApplyToCurrentPlan}
+          onSaveDietTargets={handleSaveDietTargets}
+          onCoachProfileChange={handleCoachProfileUpdated}
+          onShowToast={showToast}
           onGoConfigureKey={handleGoConfigureKey}
-          onClose={() => setIsAiCoachOpen(false)}
+          onClose={() => setAiCoachState((prev) => ({ ...prev, isOpen: false, startWizard: false }))}
         />
       </div>
     </div>

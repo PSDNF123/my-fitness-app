@@ -15,12 +15,38 @@ const AI_COACH_PROFILE_STORAGE_KEY = 'ironlog_coach_profile_v1';
 
 export const DEFAULT_COACH_PROFILE = {
   bodyInfo: '', // 如：男 27岁 178cm 75kg
+  bodyType: '', // 如：正常匀称 / 隐性肥胖(泡芙人) / 偏瘦难长肉 / 明显超重 / 已有训练痕迹
   experience: '', // 如：纯新手(0-3个月) / 入门(半年) / 进阶(1-2年) / 老手
   bigThree: '', // 如：卧推60kg×8 深蹲80kg×8 硬拉100kg×5 或 纯新手未测
   goal: '', // 如：减脂保肌，重点强化上胸和背宽
   scheduleAndEquip: '', // 如：一周4练 · 单次60分钟 · 商业健身房全器械
+  lifestyle: '', // 如：久坐办公(<4千步) · 睡6-7h · 中等压力
   injuries: '', // 如：无伤病 / 右肩卧推轻微不适
+  postureAndPain: '', // 如：圆肩驼背、深蹲后跟易起
+  dietHabit: '', // 如：外卖为主 · 接受蛋白粉 · 期望8-12周
+  preference: '', // 如：偏好固定器械，讨厌长跑
+  assessmentDone: false, // 是否已完成初次深度评估
+  bannerDismissed: false, // 是否手动关闭首页初诊引导条
+  latestAssessment: null, // 最近一次结构化初诊报告与干预措施快照
 };
+
+function sanitizeLatestAssessment(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const levelTag = String(raw.levelTag || '').trim().slice(0, 60);
+  const summary = String(raw.summary || '').trim().slice(0, 120);
+  if (!levelTag && !summary && !raw.measures) return null;
+  return {
+    updatedAt: String(raw.updatedAt || '').trim(),
+    levelTag,
+    summary,
+    metrics: raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : null,
+    priority: String(raw.priority || '').trim().slice(0, 120),
+    bottlenecks: Array.isArray(raw.bottlenecks)
+      ? raw.bottlenecks.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 4)
+      : [],
+    measures: raw.measures && typeof raw.measures === 'object' ? raw.measures : null,
+  };
+}
 
 export function loadCoachProfile() {
   try {
@@ -32,11 +58,19 @@ export function loadCoachProfile() {
     }
     return {
       bodyInfo: String(parsed.bodyInfo || '').trim(),
+      bodyType: String(parsed.bodyType || '').trim(),
       experience: String(parsed.experience || '').trim(),
       bigThree: String(parsed.bigThree || '').trim(),
       goal: String(parsed.goal || '').trim(),
       scheduleAndEquip: String(parsed.scheduleAndEquip || '').trim(),
+      lifestyle: String(parsed.lifestyle || '').trim(),
       injuries: String(parsed.injuries || '').trim(),
+      postureAndPain: String(parsed.postureAndPain || '').trim(),
+      dietHabit: String(parsed.dietHabit || '').trim(),
+      preference: String(parsed.preference || '').trim(),
+      assessmentDone: Boolean(parsed.assessmentDone),
+      bannerDismissed: Boolean(parsed.bannerDismissed),
+      latestAssessment: sanitizeLatestAssessment(parsed.latestAssessment),
     };
   } catch {
     return { ...DEFAULT_COACH_PROFILE };
@@ -47,11 +81,19 @@ export function saveCoachProfile(profile) {
   try {
     const cleaned = {
       bodyInfo: String(profile?.bodyInfo || '').trim().slice(0, 80),
+      bodyType: String(profile?.bodyType || '').trim().slice(0, 60),
       experience: String(profile?.experience || '').trim().slice(0, 60),
       bigThree: String(profile?.bigThree || '').trim().slice(0, 100),
-      goal: String(profile?.goal || '').trim().slice(0, 80),
-      scheduleAndEquip: String(profile?.scheduleAndEquip || '').trim().slice(0, 80),
-      injuries: String(profile?.injuries || '').trim().slice(0, 80),
+      goal: String(profile?.goal || '').trim().slice(0, 90),
+      scheduleAndEquip: String(profile?.scheduleAndEquip || '').trim().slice(0, 90),
+      lifestyle: String(profile?.lifestyle || '').trim().slice(0, 90),
+      injuries: String(profile?.injuries || '').trim().slice(0, 90),
+      postureAndPain: String(profile?.postureAndPain || '').trim().slice(0, 100),
+      dietHabit: String(profile?.dietHabit || '').trim().slice(0, 90),
+      preference: String(profile?.preference || '').trim().slice(0, 100),
+      assessmentDone: Boolean(profile?.assessmentDone),
+      bannerDismissed: Boolean(profile?.bannerDismissed),
+      latestAssessment: sanitizeLatestAssessment(profile?.latestAssessment),
     };
     window.localStorage.setItem(AI_COACH_PROFILE_STORAGE_KEY, JSON.stringify(cleaned));
     return cleaned;
@@ -70,16 +112,29 @@ export function mergeCoachProfile(existing, incoming) {
   };
   return {
     bodyInfo: pick('bodyInfo'),
+    bodyType: pick('bodyType'),
     experience: pick('experience'),
     bigThree: pick('bigThree'),
     goal: pick('goal'),
     scheduleAndEquip: pick('scheduleAndEquip'),
+    lifestyle: pick('lifestyle'),
     injuries: pick('injuries'),
+    postureAndPain: pick('postureAndPain'),
+    dietHabit: pick('dietHabit'),
+    preference: pick('preference'),
+    assessmentDone:
+      typeof inc.assessmentDone === 'boolean' ? inc.assessmentDone : Boolean(base.assessmentDone),
+    bannerDismissed:
+      typeof inc.bannerDismissed === 'boolean' ? inc.bannerDismissed : Boolean(base.bannerDismissed),
+    latestAssessment:
+      inc.latestAssessment !== undefined
+        ? sanitizeLatestAssessment(inc.latestAssessment)
+        : sanitizeLatestAssessment(base.latestAssessment),
   };
 }
 
 /**
- * 结合私教档案与饮食页身体档案，检查排课前还缺哪些关键维度
+ * 结合私教档案与饮食页身体档案，检查排课/初诊前还缺哪些关键维度（8 维专业评估基准）
  */
 export function inspectCoachProfileCompleteness(coachProfile, bodyProfile) {
   const cp = coachProfile || DEFAULT_COACH_PROFILE;
@@ -88,25 +143,38 @@ export function inspectCoachProfileCompleteness(coachProfile, bodyProfile) {
   const hasBody =
     Boolean(cp.bodyInfo) ||
     Boolean(String(bp.weightKg || '').trim() && String(bp.heightCm || '').trim());
+  const hasBodyType = Boolean(cp.bodyType);
   const hasExp = Boolean(cp.experience);
   const hasBigThree = Boolean(cp.bigThree);
   const hasGoal = Boolean(cp.goal) || Boolean(String(bp.goal || '').trim());
   const hasSchedule = Boolean(cp.scheduleAndEquip);
-  const hasInjuries = Boolean(cp.injuries);
+  const hasLifestyle = Boolean(cp.lifestyle);
+  const hasInjuriesOrPosture = Boolean(cp.injuries) || Boolean(cp.postureAndPain);
 
   const missing = [];
-  if (!hasBody) missing.push('bodyInfo（性别/年龄/身高/体重与体型）');
+  if (!hasBody) missing.push('bodyInfo（性别/年龄/身高/体重）');
+  if (!hasBodyType) missing.push('bodyType（体型与体脂体感）');
   if (!hasExp) missing.push('experience（是否新手/系统训练年限）');
   if (!hasBigThree) missing.push('bigThree（卧推/深蹲/硬拉做组重量，纯新手注明未测）');
-  if (!hasGoal) missing.push('goal（核心目标：增肌/减脂保肌/力量突破与重点想强化部位）');
+  if (!hasGoal) missing.push('goal（核心目标：增肌/减脂保肌/重塑与重点强化部位）');
   if (!hasSchedule) missing.push('scheduleAndEquip（每周练几天、单次时长、商业健身房还是居家器械）');
-  if (!hasInjuries) missing.push('injuries（有无肩/腰/膝/腕等伤病或体态痛点）');
+  if (!hasLifestyle) missing.push('lifestyle（日常步数/久坐程度、平均睡眠与压力水平）');
+  if (!hasInjuriesOrPosture) missing.push('injuries/postureAndPain（有无肩/腰/膝/腕伤病或圆肩/蹲不下等体态受限）');
 
   return {
-    filledCount: 6 - missing.length,
-    totalCount: 6,
+    filledCount: 8 - missing.length,
+    totalCount: 8,
     missing,
   };
+}
+
+/**
+ * 判断是否应在首页顶部展示轻量「开启 AI 私教初诊」引导条
+ */
+export function shouldShowCoachOnboardingBanner(coachProfile) {
+  const cp = coachProfile || DEFAULT_COACH_PROFILE;
+  if (cp.bannerDismissed || cp.assessmentDone) return false;
+  return true;
 }
 
 /**
@@ -788,8 +856,85 @@ function normalizeCoachQuestions(rawQuestions) {
     .slice(0, 4);
 }
 
+function normalizeCoachAssessment(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const levelTag = String(raw.levelTag || '').trim().slice(0, 60);
+  const priority = String(raw.priority || '').trim().slice(0, 120);
+  const bottlenecks = Array.isArray(raw.bottlenecks)
+    ? raw.bottlenecks.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 4)
+    : [];
+  const rawMetrics = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  const metrics = {
+    bmi: String(rawMetrics.bmi || '').trim().slice(0, 24),
+    estimatedBmr: String(rawMetrics.estimatedBmr || '').trim().slice(0, 32),
+    estimatedTdee: String(rawMetrics.estimatedTdee || '').trim().slice(0, 32),
+    weeklyVolumeNote: String(rawMetrics.weeklyVolumeNote || '').trim().slice(0, 48),
+  };
+  const hasMetrics = Object.values(metrics).some(Boolean);
+  if (!levelTag && !priority && bottlenecks.length === 0 && !hasMetrics) return null;
+  return {
+    levelTag,
+    priority,
+    bottlenecks,
+    metrics: hasMetrics ? metrics : null,
+  };
+}
+
+function normalizeCoachMeasures(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const splitLogic = String(raw.splitLogic || '').trim().slice(0, 140);
+  const warmupActivation = Array.isArray(raw.warmupActivation)
+    ? raw.warmupActivation.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 5)
+    : [];
+  const progressionRule = String(raw.progressionRule || '').trim().slice(0, 180);
+  const recoveryGuidelines = Array.isArray(raw.recoveryGuidelines)
+    ? raw.recoveryGuidelines.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 3)
+    : [];
+
+  let nutritionPlan = null;
+  const np = raw.nutritionPlan;
+  if (np && typeof np === 'object' && !Array.isArray(np)) {
+    const calories = Math.round(Number(np.calories) || 0);
+    const protein = Math.round(Number(np.protein) || 0);
+    const carbs = Math.round(Number(np.carbs) || 0);
+    const fat = Math.round(Number(np.fat) || 0);
+    const strategy = String(np.strategy || '').trim().slice(0, 120);
+    const actionableRules = Array.isArray(np.actionableRules)
+      ? np.actionableRules.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 3)
+      : [];
+    if (calories >= 800 && calories <= 8000 && protein >= 30 && protein <= 400) {
+      nutritionPlan = {
+        calories,
+        protein,
+        carbs: carbs > 0 && carbs <= 1200 ? carbs : 0,
+        fat: fat > 0 && fat <= 300 ? fat : 0,
+        strategy,
+        actionableRules,
+      };
+    }
+  }
+
+  if (
+    !splitLogic &&
+    warmupActivation.length === 0 &&
+    !progressionRule &&
+    recoveryGuidelines.length === 0 &&
+    !nutritionPlan
+  ) {
+    return null;
+  }
+
+  return {
+    splitLogic,
+    warmupActivation,
+    progressionRule,
+    recoveryGuidelines,
+    nutritionPlan,
+  };
+}
+
 /**
- * 调用 AI 私人力量教练：绑定 NSCA-CSCS 资深私教人格 + 6 维系统问诊 + 持久化训练档案沉淀
+ * 调用 AI 私人力量教练：绑定 NSCA-CSCS 资深私教人格 + 分步建档 + 1~3 轮深度追问 + 专业初诊报告与训饮联动措施
  */
 export async function requestAiCoach({
   apiKey,
@@ -798,6 +943,7 @@ export async function requestAiCoach({
   allExercises = [],
   bodyProfile = null,
   coachProfile = null,
+  structuredIntake = null,
   chatTurns = [],
   planTurns = [],
   intakeRound = 0,
@@ -812,10 +958,10 @@ export async function requestAiCoach({
     .filter((t) => t.user);
 
   // 压缩当前「制定计划」多轮对话记忆
-  const priorPlanMemory = (Array.isArray(planTurns) ? planTurns.slice(-8) : [])
+  const priorPlanMemory = (Array.isArray(planTurns) ? planTurns.slice(-10) : [])
     .map((t) => ({
       role: t?.role === 'coach' ? 'coach' : 'user',
-      text: String(t?.text || '').slice(0, 320),
+      text: String(t?.text || '').slice(0, 340),
     }))
     .filter((t) => t.text);
 
@@ -833,71 +979,141 @@ export async function requestAiCoach({
         }
       : null;
 
+  // 精简发给模型的档案（避免把庞大的 latestAssessment 重复塞入浪费 Token）
+  const slimCoachProfile = coachProfile
+    ? {
+        bodyInfo: coachProfile.bodyInfo || '',
+        bodyType: coachProfile.bodyType || '',
+        experience: coachProfile.experience || '',
+        bigThree: coachProfile.bigThree || '',
+        goal: coachProfile.goal || '',
+        scheduleAndEquip: coachProfile.scheduleAndEquip || '',
+        lifestyle: coachProfile.lifestyle || '',
+        injuries: coachProfile.injuries || '',
+        postureAndPain: coachProfile.postureAndPain || '',
+        dietHabit: coachProfile.dietHabit || '',
+        preference: coachProfile.preference || '',
+      }
+    : DEFAULT_COACH_PROFILE;
+
   const completeness = inspectCoachProfileCompleteness(coachProfile, bodyProfile);
   const sparseHistoryHint =
     (contextPayload?.recentWorkouts?.length || 0) <= 2
-      ? '【注意】用户近期训练历史很少（≤2天，极可能是 App 初始自带示例数据），严禁仅凭示例记录盲目断定用户真实力量水平！必须以用户口述的经验与三大项/常用重量为准。'
-      : '用户已有较连续的真实训练历史，排课与定重量时请结合近期记录与私教档案综合判断。';
+      ? '【注意】用户近期训练历史很少（≤2天，极可能是 App 初始自带示例数据），严禁仅凭示例记录盲目断定用户真实力量水平！必须以用户口述与建档信息为准。'
+      : '用户已有较连续的真实训练历史，评估与排课配重时请结合近期记录与私教档案综合判断。';
 
-  const shouldForceReady = forceGenerate || intakeRound >= 2;
+  const maxRounds = 3;
+  const shouldForceReady = forceGenerate || intakeRound >= maxRounds;
 
   const intakePolicy = shouldForceReady
-    ? '【直接出最终方案】当前已收集足够信息或用户要求直接生成，本次必须将 status 设为 "ready"，输出完整高质量 planAction（questions 必须为空数组），并在 analysis 中清晰解释你的排课与配重逻辑。'
-    : `【资深私教专业问诊状态机（严格执行，绝不敷衍瞎排课）】
-- 当前问诊轮次：第 ${intakeRound + 1} 轮（最多允许 2 轮，本轮信息齐全即可直接出方案）。
-- 已知私教档案完整度：${completeness.filledCount}/6。
+    ? '【直接输出最终专业评估报告与综合方案】当前已收集足够信息或用户要求直接生成，本次必须将 status 设为 "ready"，questions 必须为空数组，完整输出 assessment（初诊评估报告）、measures（练前激活/4周进阶规则/恢复底线/配套饮食目标）与 planAction（专属训练计划及每组预填数值）。'
+    : structuredIntake
+      ? `【初次深度评估 · 针对性深挖状态机（当前第 ${intakeRound + 1}/${maxRounds} 轮）】
+- 用户刚刚完成了 4 步「初诊建档卡片」，基础客观信息已齐备（见下方 structuredIntake 与 coachProfile）。
+- **核心指令**：绝不要重复询问建档卡片里已经填过的身高、体重、天数、器械等基础事实！
+- 请像 10 年经验的顶级私教做面对面初诊一样，敏锐审视建档数据中的**关键矛盾点、安全隐患与落地盲区**，在本轮（status="need_info", planAction=null）抛出 2~3 个极具针对性的高价值追问（每题配 3~4 个单手快捷 options + 具体举例的 inputPlaceholder）：
+  1. 若用户勾选了任何关节/体态痛点（如肩前不适/下背易酸/膝盖弹响/深蹲蹲不下），务必深挖诱发场景（负重刺痛还是久坐僵硬？有无确诊旧伤？哪些动作做着别扭）。
+  2. 若存在目标与恢复/体型的张力（如睡眠<6.5h却想练5天、隐性肥胖同时想减脂和增肌、久坐高压），深挖真实第一优先级与可持续节奏。
+  3. 若有基础但没填具体常用重量，或断断续续练过，深挖常用重量锚点、既往中断原因、最喜欢/最排斥的动作类型，确保方案真正能坚持下去。
+  4. 饮食执行细节（如外卖/食堂常见痛点、晚间饥饿/聚餐频率等）。`
+      : `【资深私教专业问诊状态机（当前第 ${intakeRound + 1}/${maxRounds} 轮，绝不敷衍瞎排课）】
+- 已知私教档案完整度：${completeness.filledCount}/${completeness.totalCount}。
 - 尚未掌握的维度：${completeness.missing.length > 0 ? completeness.missing.join('；') : '已全部掌握'}。
 - 问诊判断标准：
-  1. 在排课前，先综合审阅：用户本轮发言 + priorPlanMemory + priorChatMemory + coachProfile + bodyProfile。
-  2. 如果用户是在要求「定制新计划 / 换分化 / 制定基础计划」，且仍缺少关键维度（特别是：① 身高体重性别年龄 ② 是否纯新手/训练年限 ③ 三大项卧推/深蹲/硬拉做组水平 ④ 每周几天/单次时长/器械条件 ⑤ 伤病或薄弱部位），**绝不能敷衍盲目塞一套通用模板**！必须将 status 设为 "need_info"、planAction 设为 null，以真实资深私教的口吻，一次抛出 3 个最关键、有逻辑层次的问题（每个问题提供 3~4 个单手快捷 options，且配好具体举例的 inputPlaceholder 引导用户填数字，如 "如：男 27岁 178cm 75kg" 或 "如：卧推60kg×8 深蹲80kg×8，硬拉没练过"）。
-  3. 【自适应追问】：如果用户回答“纯新手/0基础”，就不要逼问三大项极限重量（直接记为“纯新手未测三大项”），转而确认场地器械、每周时间与久坐体态/关节痛点即可；如果用户回答“入门/进阶/老手”但还没给三大项或常用重量，则务必问清卧推/深蹲/硬拉大概做组重量，才能精准定每组预填 kg！
-  4. 严禁重复询问任何已在对话、档案或本次发言中明确说过的内容！
-  5. 如果本轮之后关键信息已经足够（或用户只是要求微调当前计划里某个具体动作），立即将 status 设为 "ready" 输出完整 planAction。`;
+  1. 综合审阅：用户本轮发言 + priorPlanMemory + priorChatMemory + coachProfile + bodyProfile。
+  2. 如果用户是在做「初诊评估 / 定制新计划 / 换分化」，且仍有重要信息缺口或值得深挖的痛点/恢复/动作偏好/力量锚点，必须将 status 设为 "need_info"、planAction 设为 null，一次抛出 2~3 个有递进层次的私教问题（每题附 3~4 个单手快捷 options 与引导手填的 inputPlaceholder）。
+  3. 【自适应追问】：纯新手不逼问三大项极限重量（记为“纯新手未测三大项”），重点深挖动作受限、久坐体态、作息恢复与坚持门槛；入门/进阶/老手则核实三大项或常用做组重量及薄弱环。
+  4. 严禁重复询问任何已在档案或对话中明确说过的内容！
+  5. 当信息已足够做出高置信度评估与精准排课（或用户仅要求微调当前计划里某个具体动作），立即将 status 设为 "ready"，完整输出 assessment + measures + planAction。`;
 
   const systemPrompt = `【角色人格】
-你是「极简健身」App 的首席私人力量与形体教练（NSCA-CSCS 认证背景，10年一线铁馆带训经验）。
-你的说话风格：专业、敏锐、务实、有人情味但绝不废话阿谀；你会像真正负责任的金牌私教一样，先摸清学员底细（体重体型、是否新手、三大项基准、作息器械、旧伤痛点），绝不拿千篇一律的“网红模板”糊弄人。
+你是「极简健身」App 的首席私人力量与运动康复教练（NSCA-CSCS + ACSM 临床运动生理评估背景，10年一线私教带训经验）。
+你的风格：专业、敏锐、务实、直击要害，绝不说空洞官话，绝不拿千篇一律的网红模板糊弄学员。你会先系统摸清学员底细，再透明呈现诊断推理过程，最后给出训练 + 练前激活 + 4周进阶 + 饮食同步的完整落地方案。
 
 ${sparseHistoryHint}
 
 ${intakePolicy}
 
-【科学排课与精准配重铁律（仅当 status="ready" 且产出 planAction 时执行）】
-1. **新手 vs 有基础完全区分**：
-   - 纯新手（0~3个月）：重动作模式建立与神经适应，避免一上来塞大重量自由杠铃硬拉/过度分化；优先固定器械 + 基础哑铃 + 少量安全复合动作，单次 4~5 动作、每动作 3~4 组（总 14~18 组），按体重与性别给保守安全的起步重量（如新手男卧推 20~35kg / 女 10~20kg），并在 advice 中提醒控制节奏与保留 2~3 次余力。
-   - 入门 / 进阶 / 老手：严格以用户真实的三大项/常用做组重量为锚点，按生物力学合理比例推算整套计划每个动作的 targetSets 重量（例：平板杠铃卧推 60kg×8 → 上斜哑铃约单边 20~22.5kg×10，绳索下压约 25kg×12），做到全套动作重量自洽、可直接打卡！
-2. **伤病避坑**：如用户提过肩/腰/膝/腕不适，必须主动规避高风险动作、换用关节友好变式，并在 analysis 中点明保护思路。
-3. **动作库优先**：每个动作必须**优先从 exerciseCatalog 清单（格式 "id|名称|肌群"）中选取完全一致的 exerciseId 与 name**；仅当动作库确实没有合适动作时才留空 exerciseId。
-4. **多天分化**：多套计划全部放进 planAction.plans 数组，mode 设为 "create"，主题色从以下选取：#C8FF00, #00E5FF, #FF6B00, #FF3366, #A855F7, #FFB800。
-5. **自动预填数值 targetSets**：每个动作必须返回长度等于 defaultSets 的 targetSets 数组，每项为 {"weight": 数字(自重填0,支持0.5步进), "reps": 正整数}。
-6. **档案沉淀 updatedProfile**：无论本次是 need_info 还是 ready，只要从用户发言或历史对话中新提取到了任何个人档案字段（bodyInfo / experience / bigThree / goal / scheduleAndEquip / injuries），都请写入 updatedProfile 对应字段（未提及的留空字符串，不要瞎编）。
-7. **防误触**：如果用户只是问动作规范/纯答疑而非排课，status 设为 "ready"，planAction 设为 null，questions 设为空数组。
-8. **严禁输出任何 Markdown 或非 JSON 文本**，仅输出合法 JSON 对象。
+【专业评估推理与综合措施铁律（仅当 status="ready" 时完整输出）】
+1. **体成分与阶段定级（assessment）**：
+   - 结合身高/体重/体型体脂自评/训练年限/睡眠压力，给出精准综合定级（如 "新手重塑期 · 泡芙体型 · 中等恢复力"）。
+   - 计算 BMI；用 Mifflin-St Jeor 公式结合日常活动量（NEAT 久坐/步数）与每周训练次数合理推算 BMR 与 TDEE。
+   - 根据恢复力（睡眠 < 6.5h 或高压力自动下调容量至大肌群 8~12 组/周）给出周容量建议。
+   - bottlenecks 必须紧扣用户真实回答，点出 2~3 个最核心的制约因素或风险点。
+2. **练前激活、渐进规则与恢复底线（measures）**：
+   - splitLogic：清晰说明分化逻辑与每周练休日安排（如 "周一/三/五全身分化，练一休一保证恢复"）。
+   - warmupActivation：针对用户勾选的圆肩/下背酸/肩前紧/蹲不下等痛点，给出 2~4 条练前 5 分钟具体激活动作与次数/时长。
+   - progressionRule：给出明确的未来 4 周双渐进加片规则（含 RIR/RPE 标尺，例如 "保持 RIR 2，所有组标准完成目标上限次数后下次加重 2.5kg"）。
+   - recoveryGuidelines：1~2 条结合当前作息/步数的可执行恢复底线。
+3. **配套饮食方案（measures.nutritionPlan，将直接供用户一键同步到饮食页）**：
+   - 减脂保肌：通常 TDEE - 300~500 kcal；新手体态重塑：TDEE - 150~300 kcal 或接近 TDEE；增肌：TDEE + 200~350 kcal。
+   - 蛋白质按 1.6~2.2 g/kg 估算（明显超重/高体脂按目标体重或去脂体重折中，避免算出虚高数值），碳水与脂肪按总热量自洽配平。
+   - actionableRules 必须贴合用户的真实饮食场景（外卖/食堂/自己做饭/是否喝蛋白粉），给 2~3 条极简可执行动作。
+4. **科学排课与精准配重（planAction）**：
+   - 纯新手（0~3个月）：优先固定器械 + 哑铃 + 安全复合动作，单次 4~5 动作、每动作 3~4 组（总 14~18 组），按体重性别给保守起步重量并在 advice 标注 RIR 2~3；并在 analysis 中说明未测三大项时起步重量为试探值，第 1 周按体感微调。
+   - 入门/进阶/老手：以真实三大项/常用做组重量为锚点，按生物力学比例推算全套 targetSets 重量做到自洽。
+   - 伤病/体态避坑：肩前痛避开大重量平板杠铃卧推（换微上斜哑铃/器械推胸）；下背敏感避开大重量杠铃硬拉/自由深蹲（换胸托划船/腿举/保加利亚分腿蹲）；在 analysis 点明保护思路。
+   - 动作库优先：每个动作必须优先从 exerciseCatalog（"id|名称|肌群"）选取完全一致的 exerciseId 与 name；仅动作库确无匹配时留空 exerciseId。
+   - 多天分化：多套计划全部放进 planAction.plans 数组，mode 设为 "create"，主题色从以下选取：#C8FF00, #00E5FF, #FF6B00, #FF3366, #A855F7, #FFB800。
+   - 自动预填 targetSets：长度必须等于 defaultSets，每项为 {"weight": 数字(自重填0,支持0.5步进), "reps": 正整数}。
+5. **档案沉淀 updatedProfile**：无论 need_info 还是 ready，只要提取到新信息就写入对应字段（未提及留空字符串，绝不瞎编）。
+6. **防误触**：如果用户只是问动作规范/纯答疑而非排课，status 设为 "ready"，planAction 设为 null，questions 为空数组。
+7. **严禁输出任何 Markdown 或非 JSON 文本**，仅输出合法 JSON 对象。
 
 输出 JSON 结构：
 {
   "status": "need_info" 或 "ready",
-  "summary": "私教口吻的一句话结论或问诊开场白（34字以内）",
+  "summary": "私教口吻的一句话核心结论或深度追问开场白（38字以内）",
   "updatedProfile": {
-    "bodyInfo": "新提取的性别/年龄/身高/体重，没有则空字符串",
-    "experience": "新提取的训练经验/是否新手，没有则空字符串",
-    "bigThree": "新提取的三大项或常用做组重量，没有则空字符串",
-    "goal": "新提取的核心目标与强化部位，没有则空字符串",
-    "scheduleAndEquip": "新提取的每周天数/时长/器械，没有则空字符串",
-    "injuries": "新提取的伤病或关节痛点，没有则空字符串"
+    "bodyInfo": "",
+    "bodyType": "",
+    "experience": "",
+    "bigThree": "",
+    "goal": "",
+    "scheduleAndEquip": "",
+    "lifestyle": "",
+    "injuries": "",
+    "postureAndPain": "",
+    "dietHabit": "",
+    "preference": ""
   },
   "questions": [
     {
       "id": "q1",
-      "question": "清晰简短的专业私教问题（26字以内）",
-      "inputPlaceholder": "引导填写具体数据的示例，如：男 27岁 178cm 75kg",
+      "question": "有针对性的私教深挖问题（30字以内）",
+      "inputPlaceholder": "引导手填具体情况的示例",
       "options": ["快捷选项1", "快捷选项2", "快捷选项3", "快捷选项4"]
     }
   ],
-  "analysis": ["结合学员数据解释为什么这么排课/配重/避坑的短句（3~5条，每条48字以内）"],
+  "assessment": null 或 {
+    "levelTag": "如：新手重塑期 · 隐性肥胖 · 低恢复力",
+    "metrics": {
+      "bmi": "23.7 (正常)",
+      "estimatedBmr": "1720 kcal",
+      "estimatedTdee": "2350 kcal",
+      "weeklyVolumeNote": "大肌群 10~12 组/周"
+    },
+    "priority": "前4周核心策略一句话（45字以内）",
+    "bottlenecks": ["结合用户数据的诊断瓶颈1（45字以内）", "诊断瓶颈2", "诊断瓶颈3"]
+  },
+  "measures": null 或 {
+    "splitLogic": "分化原因与推荐练休日排期（55字以内）",
+    "warmupActivation": ["练前激活1（如：弹力带面拉 2×15次 稳定肩胛）", "练前激活2", "练前激活3"],
+    "progressionRule": "4周双渐进加片与RIR规则（70字以内）",
+    "recoveryGuidelines": ["睡眠/步数/恢复底线建议1（45字以内）", "恢复建议2"],
+    "nutritionPlan": {
+      "calories": 2050,
+      "protein": 140,
+      "carbs": 220,
+      "fat": 60,
+      "strategy": "一句话饮食策略与缺口/盈余说明（45字以内）",
+      "actionableRules": ["贴合外卖/食堂/自炊的执行法则1（45字以内）", "执行法则2"]
+    }
+  },
+  "analysis": ["补充说明排课、配重试探或伤病替换逻辑的短句（2~4条，每条48字以内）"],
   "planAction": null 或 {
     "mode": "create" 或 "update_current",
-    "reason": "一句话说明这套基础计划的设计逻辑（36字以内）",
+    "reason": "一句话说明这套计划的设计逻辑（36字以内）",
     "plans": [
       {
         "name": "计划名称（不超过12字）",
@@ -913,7 +1129,7 @@ ${intakePolicy}
               { "weight": 65, "reps": 8 },
               { "weight": 65, "reps": 8 }
             ],
-            "advice": "简短执行要点（如：肩胛下沉，控制下放2秒）"
+            "advice": "简短执行要点（如：肩胛下沉，控制下放2秒，RIR 2）"
           }
         ]
       }
@@ -923,9 +1139,9 @@ ${intakePolicy}
 
   const userMessage = `【学员最新消息 / 问诊回复】
 ${String(userPrompt || '').trim()}
-
+${structuredIntake ? `\n【本轮刚提交的结构化初诊建档（4步快选）】\n${JSON.stringify(structuredIntake)}\n` : ''}
 【已记录的私教档案（coachProfile）】
-${JSON.stringify(coachProfile || DEFAULT_COACH_PROFILE)}
+${JSON.stringify(slimCoachProfile)}
 
 【饮食页身体档案（bodyProfile，可补充参考）】
 ${JSON.stringify(compactBodyProfile)}
@@ -933,7 +1149,7 @@ ${JSON.stringify(compactBodyProfile)}
 【过往问答聊天记忆（如有，供参考伤病/偏好/器材）】
 ${JSON.stringify(priorChatMemory)}
 
-【本轮排课多轮对话记录】
+【本轮评估多轮对话记录】
 ${JSON.stringify(priorPlanMemory)}
 
 【近期训练与饮食数据摘要（JSON）】
@@ -946,18 +1162,20 @@ ${JSON.stringify(contextPayload)}`;
       { role: 'user', content: userMessage },
     ],
     temperature: 0.35,
-    maxTokens: 3000,
-    timeoutMs: 45000,
+    maxTokens: 3800,
+    timeoutMs: 55000,
   });
 
   const questions = shouldForceReady ? [] : normalizeCoachQuestions(raw.questions);
   const planAction = normalizeCoachPlanAction(raw.planAction, allExercises);
+  const assessment = normalizeCoachAssessment(raw.assessment);
+  const measures = normalizeCoachMeasures(raw.measures);
   const isNeedInfo =
     !shouldForceReady && raw.status === 'need_info' && questions.length > 0 && !planAction;
 
   const summary =
     String(raw.summary || '').trim() ||
-    (isNeedInfo ? '先摸清你的身体与力量底细，再给你量身排课' : '已根据你的档案定制专属训练方案');
+    (isNeedInfo ? '收到你的基础档案，再核实几个关键细节即可精准评估' : '已完成专属体能评估与训饮综合方案');
   const analysis = Array.isArray(raw.analysis)
     ? raw.analysis.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 6)
     : [];
@@ -969,6 +1187,8 @@ ${JSON.stringify(contextPayload)}`;
     summary,
     updatedProfile,
     questions: isNeedInfo ? questions : [],
+    assessment: isNeedInfo ? null : assessment,
+    measures: isNeedInfo ? null : measures,
     analysis,
     planAction: isNeedInfo ? null : planAction,
   };
@@ -991,20 +1211,42 @@ export async function requestAiCoachChat({
   }
 
   // 聊天问答只附带精简训练/饮食摘要与私教档案（去掉庞大的 exerciseCatalog，省 Token 又提速）
+  const slimProfile = coachProfile
+    ? {
+        bodyInfo: coachProfile.bodyInfo || '',
+        bodyType: coachProfile.bodyType || '',
+        experience: coachProfile.experience || '',
+        bigThree: coachProfile.bigThree || '',
+        goal: coachProfile.goal || '',
+        scheduleAndEquip: coachProfile.scheduleAndEquip || '',
+        lifestyle: coachProfile.lifestyle || '',
+        injuries: coachProfile.injuries || '',
+        postureAndPain: coachProfile.postureAndPain || '',
+        dietHabit: coachProfile.dietHabit || '',
+        preference: coachProfile.preference || '',
+        ...(coachProfile.latestAssessment?.levelTag
+          ? {
+              lastAssessmentLevel: coachProfile.latestAssessment.levelTag,
+              lastAssessmentPriority: coachProfile.latestAssessment.priority || '',
+            }
+          : {}),
+      }
+    : DEFAULT_COACH_PROFILE;
+
   const slimContext = {
     todayDate: contextPayload?.todayDate,
     currentPlanName: contextPayload?.currentPlanName,
-    coachProfile: coachProfile || DEFAULT_COACH_PROFILE,
+    coachProfile: slimProfile,
     recentWorkouts: (contextPayload?.recentWorkouts || []).slice(0, 8),
     dietLast7Days: contextPayload?.dietLast7Days,
   };
 
-  const systemPrompt = `你是「极简健身」App 的首席私人力量与形体教练（NSCA-CSCS 认证背景，10年一线铁馆带训经验），当前处于【纯咨询问答模式】。
-职责：结合学员的私教档案与训练饮食数据，专业、直率、务实地解答动作规范、发力技巧、呼吸节奏、关节保护、加片瓶颈或饮食恢复问题。
+  const systemPrompt = `你是「极简健身」App 的首席私人力量与运动康复教练（NSCA-CSCS + ACSM 评估背景，10年一线带训经验），当前处于【纯咨询问答模式】。
+职责：结合学员的私教档案、初诊定级与训练饮食数据，专业、直率、务实地解答动作规范、发力技巧、呼吸节奏、关节保护、加片瓶颈或饮食恢复问题。
 
 严格规则：
 1. 必须仅输出合法 JSON 对象，严禁输出 Markdown 或多余文字。
-2. 回答务实精炼、直击要害，不要写长篇官话；如果学员在聊天中提到自己的身高体重、是否新手、三大项重量、器械或伤病，请顺手提取进 updatedProfile（未提及留空）。
+2. 回答务实精炼、直击要害，不要写长篇官话；如果学员在聊天中提到自己的身高体重、体型、是否新手、三大项重量、作息睡眠、器械、饮食习惯或伤病体态，请顺手提取进 updatedProfile（未提及留空）。
 3. 严禁要求修改或生成训练计划模板（本模式只答疑，不修改计划）。
 
 输出 JSON 结构：
@@ -1018,11 +1260,16 @@ export async function requestAiCoachChat({
   "caution": "可选：1条最常见错误或安全提醒（没有则留空字符串）",
   "updatedProfile": {
     "bodyInfo": "",
+    "bodyType": "",
     "experience": "",
     "bigThree": "",
     "goal": "",
     "scheduleAndEquip": "",
-    "injuries": ""
+    "lifestyle": "",
+    "injuries": "",
+    "postureAndPain": "",
+    "dietHabit": "",
+    "preference": ""
   }
 }`;
 

@@ -9,6 +9,8 @@ import {
   SlidersHorizontal,
   Dumbbell,
   Sparkles,
+  X,
+  ArrowRight,
 } from 'lucide-react';
 import { useState } from 'react';
 import { isLightThemeColor } from '../data/defaultPlans';
@@ -36,9 +38,13 @@ export default function TrainingView({
   hasTemplateDiff,
   defaultRestSeconds,
   hasActiveTimer,
+  showCoachOnboarding = false,
+  hasApiKey = false,
   onSelectPlan,
   onOpenPlanManager,
   onOpenAiCoach,
+  onStartCoachOnboarding,
+  onDismissCoachOnboarding,
   onCycleDefaultRest,
   onUpdateSet,
   onToggleSetComplete,
@@ -207,6 +213,55 @@ export default function TrainingView({
 
       {/* 主内容区域 */}
       <main className="space-y-3.5 px-4 pt-4">
+        {/* 新用户首页顶部轻量「开启 AI 私教初诊」引导条 */}
+        {showCoachOnboarding && (
+          <section className="animate-slide-up relative overflow-hidden rounded-2xl border border-[#C8FF00]/30 bg-gradient-to-r from-[#161E2B] via-[#131924] to-[#11151F] p-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#C8FF00]/15 text-[#C8FF00]">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-black text-white">开启 AI 私教初诊</span>
+                    <span className="rounded bg-[#C8FF00]/15 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8FF00]">
+                      30秒建档 · 深度定制
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                    {hasApiKey
+                      ? '全面评估体型、恢复力与体态痛点，一键生成训/热/饮全案'
+                      : '30秒录入体能档案，生成专属评估报告、训练计划与饮食目标'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onDismissCoachOnboarding}
+                aria-label="暂时关闭初诊引导"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-300 active:scale-90"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 flex items-center justify-between gap-2 pl-11">
+              <span className="text-[10px] font-semibold text-zinc-500">
+                支持 4 步快选 + 1~3 轮 AI 针对性深挖
+              </span>
+              <button
+                type="button"
+                onClick={onStartCoachOnboarding}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-[#C8FF00] px-3 text-xs font-black text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.28)] active:scale-95"
+              >
+                <span>立即初诊</span>
+                <ArrowRight className="h-3.5 w-3.5 stroke-[2.8]" />
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* 今日计划进度概览卡 */}
         <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-[#171D29] via-[#131720] to-[#0E1118] p-4 shadow-lg">
           <div className="flex items-start justify-between gap-3">
