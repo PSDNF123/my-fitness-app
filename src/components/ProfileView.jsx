@@ -13,6 +13,13 @@ import {
   X,
   Flame,
   Coffee,
+  Sparkles,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  Loader2,
+  KeyRound,
+  Wifi,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -27,6 +34,7 @@ import {
   getBackupFilename,
   parseAndValidateBackup,
 } from '../utils/backup';
+import { testDeepSeekConnection } from '../utils/deepseek';
 
 const WEEKDAY_HEADERS = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -58,7 +66,9 @@ export default function ProfileView({
   dietHistory,
   dietTargets,
   recentFoods,
+  deepseekApiKey = '',
   hasActiveTimer,
+  onSaveDeepSeekApiKey,
   onRestoreBackup,
   onShowToast,
 }) {
@@ -179,6 +189,64 @@ export default function ProfileView({
       dietProtein: roundOne(dietTotals.protein),
     };
   }, [selectedDate, workoutHistory, dietHistory]);
+
+  // === AI 教练设置（DeepSeek API Key，仅本机保存，绝不进入备份 JSON） ===
+  const [apiKeyInput, setApiKeyInput] = useState(deepseekApiKey);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState(null); // { type: 'success' | 'error', text: string }
+
+  useEffect(() => {
+    setApiKeyInput(deepseekApiKey);
+  }, [deepseekApiKey]);
+
+  const trimmedInputKey = apiKeyInput.trim();
+  const hasSavedKey = Boolean(deepseekApiKey && deepseekApiKey.trim());
+  const isKeyDirty = trimmedInputKey !== (deepseekApiKey || '').trim();
+
+  const handleSaveApiKey = (e) => {
+    e?.preventDefault?.();
+    onSaveDeepSeekApiKey?.(trimmedInputKey);
+    setConnectionStatus(null);
+    if (trimmedInputKey) {
+      onShowToast?.('DeepSeek API Key 已保存到本机');
+    } else {
+      onShowToast?.('已清除本机 DeepSeek API Key', 'info');
+    }
+  };
+
+  const handleTestConnection = async () => {
+    const keyToTest = trimmedInputKey || (deepseekApiKey || '').trim();
+    if (!keyToTest) {
+      setConnectionStatus({
+        type: 'error',
+        text: '请先输入 DeepSeek API Key 再测试连接。',
+      });
+      return;
+    }
+
+    setTestingConnection(true);
+    setConnectionStatus(null);
+    try {
+      const res = await testDeepSeekConnection(keyToTest);
+      // 测试通过时若输入框有变更，自动顺手保存到本机
+      if (keyToTest !== (deepseekApiKey || '').trim()) {
+        onSaveDeepSeekApiKey?.(keyToTest);
+      }
+      setConnectionStatus({
+        type: 'success',
+        text: `连接成功（${res.latencyMs}ms）· DeepSeek 模型可用`,
+      });
+      onShowToast?.('DeepSeek 连接测试通过');
+    } catch (err) {
+      setConnectionStatus({
+        type: 'error',
+        text: err?.message || '连接失败，请检查网络或 API Key。',
+      });
+    } finally {
+      setTestingConnection(false);
+    }
+  };
 
   // === 数据备份与恢复交互状态 ===
   const fileInputRef = useRef(null);
@@ -500,14 +568,144 @@ export default function ProfileView({
           </div>
         </section>
 
-        {/* 3. 数据管理卡片（导出/复制 & 导入/粘贴恢复） */}
+        {/* 3. AI 教练设置（DeepSeek API Key 本机独立存储） */}
+        <section className="rounded-3xl border border-white/10 bg-[#131720] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#C8FF00]" />
+              <h2 className="text-sm font-extrabold text-white">AI 教练设置（DeepSeek）</h2>
+            </div>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                hasSavedKey
+                  ? 'border border-[#C8FF00]/35 bg-[#C8FF00]/12 text-[#C8FF00]'
+                  : 'border border-white/10 bg-white/[0.04] text-zinc-400'
+              }`}
+            >
+              {hasSavedKey ? '已配置' : '未配置'}
+            </span>
+          </div>
+
+          <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
+            用于训练计划分析生成与饮食一句话热量估算。API Key 仅保存在本机，
+            <span className="font-semibold text-zinc-300">备份导出 JSON 时自动排除</span>。
+          </p>
+
+          <form onSubmit={handleSaveApiKey} className="mt-3 space-y-2.5">
+            <div className="relative">
+              <KeyRound className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <input
+                type={showApiKey ? 'text' : 'password'}
+                value={apiKeyInput}
+                onChange={(e) => {
+                  setApiKeyInput(e.target.value);
+                  if (connectionStatus) setConnectionStatus(null);
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="输入 DeepSeek API Key（sk-...）"
+                aria-label="DeepSeek API Key"
+                className="h-11 w-full rounded-2xl border border-white/12 bg-[#0D1017] pr-20 pl-10 font-mono text-xs font-medium text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00]"
+              />
+              <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
+                {apiKeyInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApiKeyInput('');
+                      setConnectionStatus(null);
+                    }}
+                    aria-label="清空输入框"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 active:scale-90"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.05] text-zinc-300 hover:text-white active:scale-90"
+                >
+                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="submit"
+                disabled={!isKeyDirty}
+                className={`flex h-10 items-center justify-center gap-1.5 rounded-xl text-xs font-black transition-all active:scale-95 ${
+                  !isKeyDirty
+                    ? 'cursor-not-allowed border border-white/[0.06] bg-white/[0.04] text-zinc-500'
+                    : trimmedInputKey
+                      ? 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.2)]'
+                      : 'border border-red-500/35 bg-red-500/15 text-red-300'
+                }`}
+              >
+                <span>
+                  {!isKeyDirty
+                    ? hasSavedKey
+                      ? '已保存'
+                      : '保存密钥'
+                    : trimmedInputKey
+                      ? '保存密钥'
+                      : '清除密钥'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={testingConnection || !trimmedInputKey}
+                onClick={handleTestConnection}
+                className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition-colors active:scale-95 ${
+                  testingConnection || !trimmedInputKey
+                    ? 'cursor-not-allowed border-white/[0.06] bg-[#0D1017] text-zinc-600'
+                    : 'border-white/12 bg-[#181E2B] text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00]'
+                }`}
+              >
+                {testingConnection ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
+                    <span>测试中...</span>
+                  </>
+                ) : (
+                  <>
+                    <Wifi className="h-3.5 w-3.5 text-[#C8FF00]" />
+                    <span>测试连接</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {connectionStatus && (
+            <div
+              className={`mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] font-bold leading-snug ${
+                connectionStatus.type === 'success'
+                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                  : 'border-red-500/35 bg-red-500/12 text-red-300'
+              }`}
+            >
+              {connectionStatus.type === 'success' ? (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{connectionStatus.text}</span>
+            </div>
+          )}
+        </section>
+
+        {/* 4. 数据管理卡片（导出/复制 & 导入/粘贴恢复） */}
         <section className="rounded-3xl border border-white/10 bg-[#131720] p-4">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-[#C8FF00]" />
             <h2 className="text-sm font-extrabold text-white">数据备份与恢复</h2>
           </div>
           <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-            全量离线存储于本机，包含训练计划、打卡历史、自定义动作、个人笔记与饮食数据。
+            全量离线存储于本机，包含训练计划、打卡历史、自定义动作、个人笔记与饮食数据（自动排除 API Key）。
           </p>
 
           {/* 导出操作 */}

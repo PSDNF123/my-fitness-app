@@ -1,4 +1,15 @@
-import { Search, X, Clock, Check, Flame, Plus } from 'lucide-react';
+import {
+  Search,
+  X,
+  Clock,
+  Check,
+  Flame,
+  Plus,
+  Sparkles,
+  Loader2,
+  KeyRound,
+  AlertTriangle,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   calculateFoodEntry,
@@ -6,6 +17,7 @@ import {
   FOOD_CATEGORIES,
   FOOD_LIBRARY,
 } from '../data/foods';
+import { estimateFoodWithAi } from '../utils/deepseek';
 import { MEAL_TYPES } from '../utils/dietStore';
 
 const FILTER_CATEGORIES = ['全部', ...FOOD_CATEGORIES];
@@ -16,7 +28,9 @@ export default function FoodPickerModal({
   isOpen,
   mealType = 'lunch',
   recentFoodIds = [],
+  apiKey = '',
   onAddFoodEntry,
+  onGoConfigureKey,
   onClose,
 }) {
   // 'library' | 'manual'
@@ -28,11 +42,21 @@ export default function FoodPickerModal({
   const [selectedFood, setSelectedFood] = useState(null);
   const [amountInput, setAmountInput] = useState('100');
 
-  // 手动快记 3 项输入
+  // 手动快记与 AI 估算状态
+  const [aiQuery, setAiQuery] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiNote, setAiNote] = useState('');
+  const [isAiEstimated, setIsAiEstimated] = useState(false);
+
   const [manualName, setManualName] = useState('');
   const [manualCalories, setManualCalories] = useState('');
   const [manualProtein, setManualProtein] = useState('');
+  const [manualCarbs, setManualCarbs] = useState('');
+  const [manualFat, setManualFat] = useState('');
   const [manualError, setManualError] = useState('');
+
+  const hasApiKey = Boolean(String(apiKey || '').trim());
 
   useEffect(() => {
     if (isOpen) {
@@ -41,9 +65,16 @@ export default function FoodPickerModal({
       setSearchQuery('');
       setSelectedFood(null);
       setAmountInput('100');
+      setAiQuery('');
+      setAiLoading(false);
+      setAiError('');
+      setAiNote('');
+      setIsAiEstimated(false);
       setManualName('');
       setManualCalories('');
       setManualProtein('');
+      setManualCarbs('');
+      setManualFat('');
       setManualError('');
     }
   }, [isOpen, mealType]);
@@ -93,11 +124,40 @@ export default function FoodPickerModal({
     });
   };
 
+  const handleAiEstimate = async () => {
+    const cleaned = aiQuery.trim();
+    if (!cleaned || aiLoading) return;
+
+    setAiLoading(true);
+    setAiError('');
+    setManualError('');
+
+    try {
+      const estimated = await estimateFoodWithAi({
+        apiKey,
+        description: cleaned,
+      });
+      setManualName(estimated.name);
+      setManualCalories(String(estimated.calories));
+      setManualProtein(String(estimated.protein));
+      setManualCarbs(String(estimated.carbs));
+      setManualFat(String(estimated.fat));
+      setAiNote(estimated.note || '已自动回填热量与三大营养素，可按需微调');
+      setIsAiEstimated(true);
+    } catch (err) {
+      setAiError(err?.message || 'AI 估算失败，请稍后重试。');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const handleSubmitManual = (e) => {
     e.preventDefault();
     const trimmedName = manualName.trim();
     const calNum = parseFloat(manualCalories);
     const proNum = manualProtein.trim() === '' ? 0 : parseFloat(manualProtein);
+    const carbsNum = manualCarbs.trim() === '' ? 0 : parseFloat(manualCarbs);
+    const fatNum = manualFat.trim() === '' ? 0 : parseFloat(manualFat);
 
     if (!trimmedName) {
       setManualError('请输入食物名称（如：外卖黄焖鸡、烤肉）');
@@ -107,8 +167,15 @@ export default function FoodPickerModal({
       setManualError('请输入有效的估算热量 (kcal)');
       return;
     }
-    if (Number.isNaN(proNum) || proNum < 0) {
-      setManualError('蛋白质请输入非负数字');
+    if (
+      Number.isNaN(proNum) ||
+      proNum < 0 ||
+      Number.isNaN(carbsNum) ||
+      carbsNum < 0 ||
+      Number.isNaN(fatNum) ||
+      fatNum < 0
+    ) {
+      setManualError('蛋白质、碳水和脂肪请输入非负数字');
       return;
     }
 
@@ -116,11 +183,11 @@ export default function FoodPickerModal({
       mealType,
       foodId: null,
       name: trimmedName,
-      amountText: '手动估算',
+      amountText: isAiEstimated ? 'AI 估算' : '手动估算',
       calories: Math.round(calNum),
       protein: Math.round(proNum * 10) / 10,
-      carbs: 0,
-      fat: 0,
+      carbs: Math.round(carbsNum * 10) / 10,
+      fat: Math.round(fatNum * 10) / 10,
     });
   };
 
@@ -438,9 +505,102 @@ export default function FoodPickerModal({
             )}
           </>
         ) : (
-          /* 手动快记模式：极简 3 输入框 */
-          <form onSubmit={handleSubmitManual} className="flex flex-1 flex-col justify-between px-4 pt-2 pb-4">
-            <div className="space-y-4">
+          /* 手动快记模式：顶部一句话 AI 估算 + 可微调营养表单 */
+          <form onSubmit={handleSubmitManual} className="flex min-h-0 flex-1 flex-col">
+            <div className="flex-1 space-y-3.5 overflow-y-auto px-4 pt-1 pb-4">
+              {/* 一句话 AI 估算热量模块 */}
+              <div className="rounded-2xl border border-[#C8FF00]/25 bg-gradient-to-br from-[#161D2A] to-[#111620] p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-[#C8FF00]" />
+                    <span className="text-xs font-extrabold text-white">一句话 AI 估算热量</span>
+                  </div>
+                  <span className="rounded bg-[#C8FF00]/12 px-1.5 py-0.5 text-[10px] font-bold text-[#C8FF00]">
+                    DeepSeek
+                  </span>
+                </div>
+
+                {hasApiKey ? (
+                  <>
+                    <textarea
+                      rows={2}
+                      value={aiQuery}
+                      onChange={(e) => {
+                        setAiQuery(e.target.value);
+                        if (aiError) setAiError('');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleAiEstimate();
+                        }
+                      }}
+                      disabled={aiLoading}
+                      placeholder="如：半份黄焖鸡米饭 + 一个卤蛋 + 一杯无糖美式"
+                      className="w-full resize-none rounded-xl border border-white/12 bg-[#0B0E14] px-3 py-2 text-xs font-medium leading-relaxed text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00] disabled:opacity-60"
+                    />
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-zinc-500">
+                        自动回填热量与蛋白/碳水/脂肪，可微调后入账
+                      </span>
+                      <button
+                        type="button"
+                        disabled={aiLoading || !aiQuery.trim()}
+                        onClick={handleAiEstimate}
+                        className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-black transition-all active:scale-95 ${
+                          aiLoading || !aiQuery.trim()
+                            ? 'cursor-not-allowed bg-white/10 text-zinc-500'
+                            : 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.25)]'
+                        }`}
+                      >
+                        {aiLoading ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>估算中...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>AI 估算</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {aiError && (
+                      <div className="mt-2 flex items-start gap-1.5 rounded-xl border border-red-500/35 bg-red-500/12 px-2.5 py-2 text-[11px] font-bold text-red-300">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{aiError}</span>
+                      </div>
+                    )}
+
+                    {aiNote && !aiError && (
+                      <div className="mt-2 rounded-xl border border-[#C8FF00]/25 bg-[#C8FF00]/[0.08] px-2.5 py-1.5 text-[11px] leading-snug text-[#D8FF5C]">
+                        AI 拆解：{aiNote}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0B0E14]/80 px-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2 text-[11px] text-zinc-400">
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      <span className="leading-snug">
+                        在「我的」配置 DeepSeek API Key 后可用一句话自动估算
+                      </span>
+                    </div>
+                    {onGoConfigureKey && (
+                      <button
+                        type="button"
+                        onClick={onGoConfigureKey}
+                        className="h-7 shrink-0 rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 text-[11px] font-extrabold text-amber-200 active:scale-95"
+                      >
+                        去配置
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label
                   htmlFor="manual-food-name"
@@ -451,7 +611,6 @@ export default function FoodPickerModal({
                 <input
                   id="manual-food-name"
                   type="text"
-                  autoFocus
                   maxLength={30}
                   value={manualName}
                   onChange={(e) => {
@@ -459,55 +618,106 @@ export default function FoodPickerModal({
                     if (manualError) setManualError('');
                   }}
                   placeholder="例如：黄焖鸡外卖、牛肉拉面、聚餐烤肉"
-                  className="h-12 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-sm font-bold text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
+                  className="h-11 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-sm font-bold text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="manual-food-calories"
-                  className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-zinc-300"
-                >
-                  <Flame className="h-3.5 w-3.5 text-orange-400" />
-                  <span>估算热量 (kcal)</span>
-                  <span className="text-[#C8FF00]">*</span>
-                </label>
-                <input
-                  id="manual-food-calories"
-                  type="number"
-                  inputMode="numeric"
-                  min="0"
-                  value={manualCalories}
-                  onChange={(e) => {
-                    setManualCalories(e.target.value);
-                    if (manualError) setManualError('');
-                  }}
-                  placeholder="例如：650"
-                  className="h-12 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-base font-black tabular-nums text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="manual-food-calories"
+                    className="mb-1.5 flex items-center gap-1 text-xs font-bold text-zinc-300"
+                  >
+                    <Flame className="h-3.5 w-3.5 text-orange-400" />
+                    <span>热量 (kcal)</span>
+                    <span className="text-[#C8FF00]">*</span>
+                  </label>
+                  <input
+                    id="manual-food-calories"
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    value={manualCalories}
+                    onChange={(e) => {
+                      setManualCalories(e.target.value);
+                      if (manualError) setManualError('');
+                    }}
+                    placeholder="例如：650"
+                    className="h-11 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-base font-black tabular-nums text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="manual-food-protein"
+                    className="mb-1.5 block text-xs font-bold text-zinc-300"
+                  >
+                    蛋白质 (g) <span className="font-normal text-zinc-500">选填</span>
+                  </label>
+                  <input
+                    id="manual-food-protein"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={manualProtein}
+                    onChange={(e) => {
+                      setManualProtein(e.target.value);
+                      if (manualError) setManualError('');
+                    }}
+                    placeholder="0"
+                    className="h-11 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-base font-black tabular-nums text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="manual-food-protein"
-                  className="mb-1.5 block text-xs font-bold text-zinc-300"
-                >
-                  估算蛋白质 (g) <span className="font-normal text-zinc-500">（选填，默认 0）</span>
-                </label>
-                <input
-                  id="manual-food-protein"
-                  type="number"
-                  inputMode="decimal"
-                  step="0.5"
-                  min="0"
-                  value={manualProtein}
-                  onChange={(e) => {
-                    setManualProtein(e.target.value);
-                    if (manualError) setManualError('');
-                  }}
-                  placeholder="0"
-                  className="h-12 w-full rounded-2xl border border-white/15 bg-[#151A24] px-3.5 text-base font-black tabular-nums text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
-                />
+              {/* 碳水与脂肪（AI 估算自动回填，也可手动微调） */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="manual-food-carbs"
+                    className="mb-1.5 block text-[11px] font-bold text-zinc-400"
+                  >
+                    碳水 (g) <span className="font-normal text-zinc-500">选填</span>
+                  </label>
+                  <input
+                    id="manual-food-carbs"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={manualCarbs}
+                    onChange={(e) => {
+                      setManualCarbs(e.target.value);
+                      if (manualError) setManualError('');
+                    }}
+                    placeholder="0"
+                    className="h-10 w-full rounded-xl border border-white/10 bg-[#141923] px-3 text-sm font-bold tabular-nums text-zinc-100 placeholder-zinc-600 outline-none focus:border-[#C8FF00]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="manual-food-fat"
+                    className="mb-1.5 block text-[11px] font-bold text-zinc-400"
+                  >
+                    脂肪 (g) <span className="font-normal text-zinc-500">选填</span>
+                  </label>
+                  <input
+                    id="manual-food-fat"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={manualFat}
+                    onChange={(e) => {
+                      setManualFat(e.target.value);
+                      if (manualError) setManualError('');
+                    }}
+                    placeholder="0"
+                    className="h-10 w-full rounded-xl border border-white/10 bg-[#141923] px-3 text-sm font-bold tabular-nums text-zinc-100 placeholder-zinc-600 outline-none focus:border-[#C8FF00]"
+                  />
+                </div>
               </div>
 
               {manualError && (
@@ -517,12 +727,14 @@ export default function FoodPickerModal({
               )}
             </div>
 
-            <button
-              type="submit"
-              className="mt-6 h-12 w-full rounded-2xl bg-[#C8FF00] text-sm font-black text-zinc-950 shadow-[0_6px_22px_rgba(200,255,0,0.28)] transition-transform active:scale-[0.98]"
-            >
-              确认入账 · {mealMeta.label}
-            </button>
+            <div className="border-t border-white/[0.08] bg-[#0F131B] px-4 py-3">
+              <button
+                type="submit"
+                className="h-12 w-full rounded-2xl bg-[#C8FF00] text-sm font-black text-zinc-950 shadow-[0_6px_22px_rgba(200,255,0,0.28)] transition-transform active:scale-[0.98]"
+              >
+                确认入账 · {mealMeta.label}
+              </button>
+            </div>
           </form>
         )}
       </div>

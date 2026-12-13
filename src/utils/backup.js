@@ -2,6 +2,10 @@ import { DEFAULT_DIET_TARGETS } from './dietStore';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
+/**
+ * 构造全量离线备份载荷（白名单模式）
+ * 安全约束：严禁将任何 API Key（如 ironlog_deepseek_api_key_v1）纳入导出 JSON
+ */
 export function buildBackupPayload({
   workoutPlans,
   workoutHistory,

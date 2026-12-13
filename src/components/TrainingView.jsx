@@ -8,6 +8,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Dumbbell,
+  Sparkles,
 } from 'lucide-react';
 import { useState } from 'react';
 import { isLightThemeColor } from '../data/defaultPlans';
@@ -37,6 +38,7 @@ export default function TrainingView({
   hasActiveTimer,
   onSelectPlan,
   onOpenPlanManager,
+  onOpenAiCoach,
   onCycleDefaultRest,
   onUpdateSet,
   onToggleSetComplete,
@@ -93,15 +95,27 @@ export default function TrainingView({
             <h1 className="mt-0.5 text-xl font-black tracking-tight text-white">今日力训</h1>
           </div>
 
-          <button
-            type="button"
-            onClick={onCycleDefaultRest}
-            className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-[#151A24] px-3 text-xs font-bold tabular-nums text-zinc-200 transition-colors hover:border-[#C8FF00]/40 active:scale-95"
-            title="点击切换默认组间休息时长"
-          >
-            <Timer className="h-3.5 w-3.5 text-[#C8FF00]" />
-            <span>默认休息 {defaultRestSeconds}s</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenAiCoach}
+              className="flex h-9 items-center gap-1.5 rounded-full border border-[#C8FF00]/35 bg-[#C8FF00]/12 px-3 text-xs font-extrabold text-[#C8FF00] transition-colors hover:bg-[#C8FF00]/20 active:scale-95"
+              title="打开 AI 训练教练"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI 教练</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onCycleDefaultRest}
+              className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-[#151A24] px-2.5 text-xs font-bold tabular-nums text-zinc-200 transition-colors hover:border-[#C8FF00]/40 active:scale-95"
+              title="点击切换默认组间休息时长"
+            >
+              <Timer className="h-3.5 w-3.5 text-[#C8FF00]" />
+              <span>休息 {defaultRestSeconds}s</span>
+            </button>
+          </div>
         </div>
 
         {/* 横向滑动胶囊标签栏 + 右侧固定「+ 管理」按钮 */}

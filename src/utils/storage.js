@@ -20,19 +20,41 @@ export function getTodayDateKey() {
   return `${y}-${m}-${d}`;
 }
 
-export function buildSessionExerciseFromTemplate(tplExercise, existingSessionEx = null) {
+export function buildSessionExerciseFromTemplate(
+  tplExercise,
+  existingSessionEx = null,
+  options = {}
+) {
+  const { applyTargetSets = false } = options;
   const defaultSets = Math.max(1, Math.min(20, Number(tplExercise.defaultSets) || 4));
   const existingSets = existingSessionEx?.sets || [];
+  const targetSets = Array.isArray(tplExercise.targetSets) ? tplExercise.targetSets : [];
+
+  const getTargetSet = (idx) => {
+    if (targetSets.length === 0) return null;
+    return targetSets[idx] || targetSets[targetSets.length - 1] || null;
+  };
 
   const sets = Array.from({ length: defaultSets }, (_, idx) => {
     const oldSet = existingSets[idx];
+    const target = getTargetSet(idx);
+
     if (oldSet) {
+      // 已打卡完成的组绝不覆盖；仅在显式应用 AI 目标组数值时刷新未打卡组
+      if (applyTargetSets && !oldSet.completed && target) {
+        return {
+          ...oldSet,
+          weight: target.weight !== undefined ? String(target.weight) : '',
+          reps: target.reps !== undefined ? String(target.reps) : '',
+        };
+      }
       return { ...oldSet };
     }
+
     return {
       id: generateId('set'),
-      weight: '',
-      reps: '',
+      weight: target && target.weight !== undefined ? String(target.weight) : '',
+      reps: target && target.reps !== undefined ? String(target.reps) : '',
       completed: false,
     };
   });
@@ -48,7 +70,7 @@ export function buildSessionExerciseFromTemplate(tplExercise, existingSessionEx 
   };
 }
 
-export function createTodayWorkoutFromPlan(plan, existingWorkout = null) {
+export function createTodayWorkoutFromPlan(plan, existingWorkout = null, options = {}) {
   const existingMap = new Map();
   if (existingWorkout && Array.isArray(existingWorkout.exercises)) {
     existingWorkout.exercises.forEach((ex) => {
@@ -62,7 +84,7 @@ export function createTodayWorkoutFromPlan(plan, existingWorkout = null) {
     date: getTodayDateKey(),
     exercises: plan.exercises.map((tplEx) => {
       const matched = existingMap.get(tplEx.id) || existingMap.get(tplEx.name.trim()) || null;
-      return buildSessionExerciseFromTemplate(tplEx, matched);
+      return buildSessionExerciseFromTemplate(tplEx, matched, options);
     }),
   };
 }
@@ -113,6 +135,16 @@ function sanitizePlans(rawPlans) {
               ...(ex.exerciseId ? { exerciseId: ex.exerciseId } : {}),
               ...(ex.muscle ? { muscle: ex.muscle } : {}),
               ...(ex.equipment ? { equipment: ex.equipment } : {}),
+              ...(Array.isArray(ex.targetSets) && ex.targetSets.length > 0
+                ? {
+                    targetSets: ex.targetSets
+                      .filter((s) => s && typeof s === 'object')
+                      .map((s) => ({
+                        weight: String(s.weight ?? ''),
+                        reps: String(s.reps ?? ''),
+                      })),
+                  }
+                : {}),
             }))
         : [],
     }));

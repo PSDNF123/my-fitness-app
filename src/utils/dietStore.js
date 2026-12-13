@@ -1,6 +1,17 @@
 const DIET_HISTORY_KEY = 'ironlog_diet_history_v1';
 const DIET_TARGETS_KEY = 'ironlog_diet_targets_v1';
 const RECENT_FOODS_KEY = 'ironlog_recent_foods_v1';
+const BODY_PROFILE_KEY = 'ironlog_body_profile_v1';
+
+export const DEFAULT_BODY_PROFILE = {
+  gender: 'male', // 'male' | 'female'
+  age: '',
+  heightCm: '',
+  weightKg: '',
+  workoutsPerWeek: '4',
+  goal: 'cut', // 'cut' | 'maintain' | 'bulk'
+  extraNote: '',
+};
 
 export const DEFAULT_DIET_TARGETS = {
   calories: 2000,
@@ -85,6 +96,36 @@ export function pushRecentFoodId(prevIds, foodId) {
   if (!foodId) return prevIds;
   const filtered = prevIds.filter((id) => id !== foodId);
   return [foodId, ...filtered].slice(0, 6);
+}
+
+export function loadBodyProfile() {
+  try {
+    const raw = window.localStorage.getItem(BODY_PROFILE_KEY);
+    if (!raw) return { ...DEFAULT_BODY_PROFILE };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...DEFAULT_BODY_PROFILE };
+    }
+    return {
+      gender: parsed.gender === 'female' ? 'female' : 'male',
+      age: String(parsed.age ?? ''),
+      heightCm: String(parsed.heightCm ?? ''),
+      weightKg: String(parsed.weightKg ?? ''),
+      workoutsPerWeek: String(parsed.workoutsPerWeek ?? '4'),
+      goal: ['cut', 'maintain', 'bulk'].includes(parsed.goal) ? parsed.goal : 'cut',
+      extraNote: String(parsed.extraNote ?? ''),
+    };
+  } catch {
+    return { ...DEFAULT_BODY_PROFILE };
+  }
+}
+
+export function saveBodyProfile(profile) {
+  try {
+    window.localStorage.setItem(BODY_PROFILE_KEY, JSON.stringify(profile));
+  } catch (err) {
+    console.warn('Failed to save bodyProfile:', err);
+  }
 }
 
 export function shiftDateKey(dateKey, deltaDays) {

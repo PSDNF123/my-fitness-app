@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AiCoachModal from './components/AiCoachModal';
+import AiDietModal from './components/AiDietModal';
 import BottomNav from './components/BottomNav';
 import CustomExerciseModal from './components/CustomExerciseModal';
 import DietView from './components/DietView';
@@ -11,6 +13,7 @@ import ProfileView from './components/ProfileView';
 import RestTimerBar from './components/RestTimerBar';
 import Toast from './components/Toast';
 import TrainingView, { REST_PRESETS } from './components/TrainingView';
+import { loadDeepSeekApiKey, saveDeepSeekApiKey } from './utils/deepseek';
 import {
   loadDietHistory,
   loadDietTargets,
@@ -75,6 +78,14 @@ export default function App() {
     () => mergeAllExercises(customExercises),
     [customExercises]
   );
+
+  // DeepSeek API Key 独立存储（严禁写入备份 JSON）
+  const [deepseekApiKey, setDeepseekApiKey] = useState(() => loadDeepSeekApiKey());
+  const [isAiCoachOpen, setIsAiCoachOpen] = useState(false);
+  const [aiDietState, setAiDietState] = useState({
+    isOpen: false,
+    mode: 'meal', // 'meal' | 'target'
+  });
 
   const [isPlanManagerOpen, setIsPlanManagerOpen] = useState(false);
   const [tutorialExercise, setTutorialExercise] = useState(null);
@@ -631,6 +642,99 @@ export default function App() {
     showToast('已重置今日打卡记录');
   };
 
+  // === DeepSeek AI 教练与 Key 配置操作 ===
+
+  const handleSaveDeepSeekApiKey = useCallback((nextKey) => {
+    const saved = saveDeepSeekApiKey(nextKey);
+    setDeepseekApiKey(saved);
+  }, []);
+
+  const handleGoConfigureKey = useCallback(() => {
+    setIsAiCoachOpen(false);
+    setAiDietState((prev) => ({ ...prev, isOpen: false }));
+    setFoodPickerState((prev) => ({ ...prev, isOpen: false }));
+    setSession((prev) => ({ ...prev, activeTab: 'profile' }));
+  }, []);
+
+  const handleAiCreatePlans = (proposedPlans) => {
+    if (!Array.isArray(proposedPlans) || proposedPlans.length === 0) return;
+
+    const createdPlans = proposedPlans.map((p) => ({
+      id: generateId('plan'),
+      name: p.name,
+      color: p.color || '#C8FF00',
+      exercises: (p.exercises || []).map((ex) => ({
+        id: generateId('tpl-ex'),
+        name: ex.name,
+        defaultSets: Math.max(1, Math.min(12, Number(ex.defaultSets) || 4)),
+        ...(ex.exerciseId ? { exerciseId: ex.exerciseId } : {}),
+        ...(ex.muscle ? { muscle: ex.muscle } : {}),
+        ...(ex.equipment ? { equipment: ex.equipment } : {}),
+        ...(Array.isArray(ex.targetSets) && ex.targetSets.length > 0
+          ? { targetSets: ex.targetSets }
+          : {}),
+      })),
+    }));
+
+    setWorkoutPlans((prev) => [...prev, ...createdPlans]);
+    setSession((prev) => {
+      const nextTodayWorkouts = { ...prev.todayWorkouts };
+      createdPlans.forEach((plan) => {
+        nextTodayWorkouts[plan.id] = createTodayWorkoutFromPlan(plan, null, {
+          applyTargetSets: true,
+        });
+      });
+      return {
+        ...prev,
+        activeTab: 'training',
+        activePlanId: createdPlans[0].id,
+        todayWorkouts: nextTodayWorkouts,
+      };
+    });
+
+    if (createdPlans.length === 1) {
+      showToast(`已新建「${createdPlans[0].name}」并自动填入建议重量与次数`);
+    } else {
+      showToast(`已新建 ${createdPlans.length} 套计划并自动填入建议数值`);
+    }
+  };
+
+  const handleAiApplyToCurrentPlan = (proposedPlan) => {
+    if (!activePlan || !proposedPlan) return;
+
+    const updatedPlan = {
+      ...activePlan,
+      exercises: (proposedPlan.exercises || []).map((ex) => ({
+        id: generateId('tpl-ex'),
+        name: ex.name,
+        defaultSets: Math.max(1, Math.min(12, Number(ex.defaultSets) || 4)),
+        ...(ex.exerciseId ? { exerciseId: ex.exerciseId } : {}),
+        ...(ex.muscle ? { muscle: ex.muscle } : {}),
+        ...(ex.equipment ? { equipment: ex.equipment } : {}),
+        ...(Array.isArray(ex.targetSets) && ex.targetSets.length > 0
+          ? { targetSets: ex.targetSets }
+          : {}),
+      })),
+    };
+
+    setWorkoutPlans((prev) =>
+      prev.map((p) => (p.id === activePlan.id ? updatedPlan : p))
+    );
+    setSession((prev) => ({
+      ...prev,
+      todayWorkouts: {
+        ...prev.todayWorkouts,
+        [activePlan.id]: createTodayWorkoutFromPlan(
+          updatedPlan,
+          prev.todayWorkouts[activePlan.id],
+          { applyTargetSets: true }
+        ),
+      },
+    }));
+
+    showToast(`已应用到「${activePlan.name}」并填入建议重量与次数`);
+  };
+
   // === 计划管理弹窗相关操作 ===
 
   const handleReorderPlan = (index, direction) => {
@@ -764,6 +868,20 @@ export default function App() {
       MEAL_TYPES.find((m) => m.id === entryData.mealType)?.label || '饮食';
     setFoodPickerState((prev) => ({ ...prev, isOpen: false }));
     showToast(`已添加到${mealLabel} · +${entryData.calories} kcal`);
+  };
+
+  const handleUpdateFoodEntry = (dateKey, entryId, updates) => {
+    setDietHistory((prev) => {
+      const list = prev[dateKey] || [];
+      const nextList = list.map((item) =>
+        item.id === entryId ? { ...item, ...updates } : item
+      );
+      return {
+        ...prev,
+        [dateKey]: nextList,
+      };
+    });
+    showToast(`已更新「${updates.name}」· ${updates.calories} kcal`);
   };
 
   const handleDeleteFoodEntry = (dateKey, entryId) => {
@@ -943,6 +1061,7 @@ export default function App() {
             hasActiveTimer={hasActiveTimer}
             onSelectPlan={handleSelectPlan}
             onOpenPlanManager={() => setIsPlanManagerOpen(true)}
+            onOpenAiCoach={() => setIsAiCoachOpen(true)}
             onCycleDefaultRest={handleCycleDefaultRest}
             onUpdateSet={handleUpdateSet}
             onToggleSetComplete={handleToggleSetComplete}
@@ -972,6 +1091,8 @@ export default function App() {
             hasActiveTimer={hasActiveTimer}
             onChangeDate={setSelectedDietDate}
             onOpenAddFood={handleOpenAddFood}
+            onOpenAiDiet={(mode = 'meal') => setAiDietState({ isOpen: true, mode })}
+            onUpdateFoodEntry={handleUpdateFoodEntry}
             onDeleteFoodEntry={handleDeleteFoodEntry}
             onSaveTargets={handleSaveDietTargets}
           />
@@ -985,7 +1106,9 @@ export default function App() {
             dietHistory={dietHistory}
             dietTargets={dietTargets}
             recentFoods={recentFoods}
+            deepseekApiKey={deepseekApiKey}
             hasActiveTimer={hasActiveTimer}
+            onSaveDeepSeekApiKey={handleSaveDeepSeekApiKey}
             onRestoreBackup={handleRestoreBackup}
             onShowToast={showToast}
           />
@@ -1064,8 +1187,39 @@ export default function App() {
           isOpen={foodPickerState.isOpen}
           mealType={foodPickerState.mealType}
           recentFoodIds={recentFoods}
+          apiKey={deepseekApiKey}
           onAddFoodEntry={handleAddFoodEntry}
+          onGoConfigureKey={handleGoConfigureKey}
           onClose={() => setFoodPickerState((prev) => ({ ...prev, isOpen: false }))}
+        />
+
+        {/* AI 饮食助手底部抽屉（记一餐估热量 / 身体数据算目标） */}
+        <AiDietModal
+          isOpen={aiDietState.isOpen}
+          initialMode={aiDietState.mode}
+          apiKey={deepseekApiKey}
+          dietTargets={dietTargets}
+          onAddFoodEntry={handleAddFoodEntry}
+          onSaveTargets={handleSaveDietTargets}
+          onGoConfigureKey={handleGoConfigureKey}
+          onClose={() => setAiDietState((prev) => ({ ...prev, isOpen: false }))}
+        />
+
+        {/* AI 训练教练底部抽屉 */}
+        <AiCoachModal
+          isOpen={isAiCoachOpen}
+          apiKey={deepseekApiKey}
+          workoutPlans={workoutPlans}
+          activePlan={activePlan}
+          workoutHistory={workoutHistory}
+          dietHistory={dietHistory}
+          dietTargets={dietTargets}
+          allExercises={allExercises}
+          todayDate={todayDate}
+          onCreatePlans={handleAiCreatePlans}
+          onApplyToCurrentPlan={handleAiApplyToCurrentPlan}
+          onGoConfigureKey={handleGoConfigureKey}
+          onClose={() => setIsAiCoachOpen(false)}
         />
       </div>
     </div>
