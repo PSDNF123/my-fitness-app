@@ -16,13 +16,18 @@ import {
   ClipboardList,
   ShieldAlert,
   Trash2,
+  Check,
+  Brain,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildCoachContext,
+  loadCoachHistory,
   requestAiCoach,
   requestAiCoachChat,
+  saveCoachHistory,
 } from '../utils/deepseek';
+import { loadBodyProfile } from '../utils/dietStore';
 
 function formatTargetSetsPreview(targetSets) {
   if (!Array.isArray(targetSets) || targetSets.length === 0) return '';
@@ -77,6 +82,7 @@ export default function AiCoachModal({
   dietTargets = { calories: 2000, protein: 130 },
   allExercises = [],
   todayDate,
+  onReplaceAllPlans,
   onCreatePlans,
   onApplyToCurrentPlan,
   onGoConfigureKey,
@@ -85,9 +91,13 @@ export default function AiCoachModal({
   // 'chat'（纯咨询问答，绝不弹修改计划） | 'plan'（制定 / 调整训练计划）
   const [coachMode, setCoachMode] = useState('chat');
 
+  // 持久化的历史对话记忆（跨抽屉、跨重启保留）
+  const initialHistory = useMemo(() => loadCoachHistory(), []);
+  const [chatTurns, setChatTurns] = useState(initialHistory.chatTurns);
+  const [planTurns, setPlanTurns] = useState(initialHistory.planTurns);
+
   // === 咨询问答模式状态 ===
   const [chatInput, setChatInput] = useState('');
-  const [chatTurns, setChatTurns] = useState([]); // [{ id, question, answer: { headline, points, caution } }]
   const [chatLoading, setChatLoading] = useState(false);
   const [chatPendingQ, setChatPendingQ] = useState('');
   const [chatError, setChatError] = useState('');
@@ -102,8 +112,17 @@ export default function AiCoachModal({
   const [planResult, setPlanResult] = useState(null);
   const [appliedLabel, setAppliedLabel] = useState('');
 
+  // 私教问诊选项作答状态（{ [questionId]: string }）
+  const [intakeSelections, setIntakeSelections] = useState({});
+  const [intakeExtraText, setIntakeExtraText] = useState('');
+
   const scrollAreaRef = useRef(null);
   const hasApiKey = Boolean(String(apiKey || '').trim());
+
+  // 同步持久化对话历史
+  useEffect(() => {
+    saveCoachHistory({ chatTurns, planTurns });
+  }, [chatTurns, planTurns]);
 
   const contextBundle = useMemo(
     () =>
@@ -146,23 +165,20 @@ export default function AiCoachModal({
   const planQuickChips = useMemo(
     () => [
       {
-        label: `优化当前「${activePlan?.name || '当前'}」计划`,
-        prompt: `请评估并优化我当前的「${activePlan?.name || '当前'}」训练计划（动作组合、先后顺序、组数与每组建议重量/次数），返回可直接应用到当前计划的方案。`,
+        label: '帮我量身定制一套新计划',
+        prompt: '我想重新定制一套适合我的系统训练计划，请先结合我的历史和对话确认还缺少的关键信息再排课。',
       },
       {
-        label: '生成一周 4 练上下肢分化',
-        prompt:
-          '请结合我现有动作库与近期力量水平，生成一套科学的一周 4 练上下肢分化计划（上肢A、下肢A、上肢B、下肢B），优先使用动作库中已有动作，并给出每组建议重量与次数。',
+        label: `优化当前「${activePlan?.name || '当前'}」`,
+        prompt: `请评估并优化我当前的「${activePlan?.name || '当前'}」训练计划（动作组合、顺序、组数与每组建议重量/次数）。`,
       },
       {
-        label: '生成三分化推拉腿计划',
-        prompt:
-          '请结合我的动作库，生成一套标准三分化推/拉/腿训练计划（3套），包含每组建议重量与次数。',
+        label: '一周 4 练上下肢分化',
+        prompt: '帮我制定一套一周 4 练上下肢分化计划，结合我以往对话和训练水平安排，如有缺失的关键要求请先问我。',
       },
       {
-        label: '45分钟高效肩臂强化',
-        prompt:
-          '请为我新建一套 45 分钟内可完成的肩部+手臂高效强化训练计划（5个动作），给出每组建议重量和次数。',
+        label: '三分化推拉腿计划',
+        prompt: '帮我制定一套三分化推/拉/腿训练计划，结合我以往对话和训练水平安排，如有缺失的关键要求请先问我。',
       },
     ],
     [activePlan?.name]
@@ -233,8 +249,8 @@ export default function AiCoachModal({
     }
   };
 
-  // === 执行制定 / 调整计划请求 ===
-  const runPlanRequest = async (text) => {
+  // === 执行制定 / 调整计划请求（带过往对话记忆 + 当前多轮问诊） ===
+  const runPlanRequest = async (text, { forceGenerate = false } = {}) => {
     const cleaned = String(text || '').trim();
     if (!cleaned || planLoading) return;
 
@@ -250,15 +266,38 @@ export default function AiCoachModal({
     setPlanErrorCode('');
     setAppliedLabel('');
 
+    const bodyProfile = loadBodyProfile();
+    const nextTurnsBeforeCall = [
+      ...planTurns,
+      { role: 'user', text: cleaned },
+    ].slice(-8);
+
     try {
       const response = await requestAiCoach({
         apiKey,
         userPrompt: cleaned,
         contextPayload: contextBundle.payload,
         allExercises,
+        bodyProfile,
+        chatTurns,
+        planTurns,
+        forceGenerate,
       });
+
+      const coachNoteText =
+        response.status === 'need_info'
+          ? `${response.summary} ${response.questions.map((q) => q.question).join('；')}`
+          : response.summary;
+
+      setPlanTurns([
+        ...nextTurnsBeforeCall,
+        { role: 'coach', text: coachNoteText },
+      ].slice(-8));
       setPlanResult(response);
       setPlanInput('');
+      setIntakeSelections({});
+      setIntakeExtraText('');
+
       setTimeout(() => {
         scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       }, 60);
@@ -270,20 +309,62 @@ export default function AiCoachModal({
     }
   };
 
+  // 提交问诊选项回答，直接生成最终专属计划
+  const handleSubmitIntakeAnswers = () => {
+    const questions = planResult?.questions || [];
+    const lines = [];
+    questions.forEach((q) => {
+      const picked = intakeSelections[q.id];
+      if (picked) {
+        lines.push(`${q.question}：${picked}`);
+      }
+    });
+    const extra = intakeExtraText.trim();
+    if (extra) {
+      lines.push(`补充说明：${extra}`);
+    }
+
+    const answerPrompt =
+      lines.length > 0
+        ? `我的补充信息如下：\n${lines.join('\n')}\n请结合以上要求以及我之前的聊天和训练数据，直接生成最终训练计划（含每组建议重量与次数）。`
+        : '按我现有训练数据、身体档案与之前对话，直接帮我生成最合适的训练计划。';
+
+    runPlanRequest(answerPrompt, { forceGenerate: true });
+  };
+
+  const handleResetPlanSession = () => {
+    setPlanTurns([]);
+    setPlanResult(null);
+    setPlanError('');
+    setIntakeSelections({});
+    setIntakeExtraText('');
+    setAppliedLabel('');
+  };
+
   const handleSubmitForm = (e) => {
     e.preventDefault();
     if (coachMode === 'chat') {
       runChatRequest(chatInput);
     } else {
-      runPlanRequest(planInput);
+      // 如果当前正处于 AI 问诊状态，用户直接在底部回复也视作补充回答并直接进入方案生成
+      const answeringIntake = planResult?.status === 'need_info';
+      runPlanRequest(planInput, { forceGenerate: answeringIntake });
     }
   };
 
-  const handleClickCreatePlans = () => {
+  const handleClickReplaceAllPlans = () => {
+    const plans = planResult?.planAction?.plans || [];
+    if (plans.length === 0) return;
+    onReplaceAllPlans?.(plans);
+    setAppliedLabel(`已替换旧计划，写入 ${plans.length} 套新计划`);
+    onClose?.();
+  };
+
+  const handleClickAppendPlans = () => {
     const plans = planResult?.planAction?.plans || [];
     if (plans.length === 0) return;
     onCreatePlans?.(plans);
-    setAppliedLabel(plans.length > 1 ? `已新建 ${plans.length} 套计划` : `已新建「${plans[0].name}」`);
+    setAppliedLabel(plans.length > 1 ? `已追加新建 ${plans.length} 套计划` : `已新建「${plans[0].name}」`);
     onClose?.();
   };
 
@@ -301,6 +382,7 @@ export default function AiCoachModal({
   const singleDiff = isSinglePlanProposal
     ? computePlanDiff(proposedPlans[0], activePlan)
     : null;
+  const isNeedInfo = planResult?.status === 'need_info' && (planResult?.questions?.length || 0) > 0;
 
   const isCurrentLoading = coachMode === 'chat' ? chatLoading : planLoading;
   const currentInputVal = coachMode === 'chat' ? chatInput : planInput;
@@ -338,7 +420,7 @@ export default function AiCoachModal({
             <p className="mt-0.5 text-[11px] text-zinc-400">
               {coachMode === 'chat'
                 ? '纯答疑聊天：问动作规范/加片思路，绝不弹改计划窗'
-                : '计划生成与优化：先预览动作与组数数值，确认后再写入'}
+                : '先结合记忆专业问诊再排课 · 生成新计划自动替换旧计划'}
             </p>
           </div>
 
@@ -382,18 +464,24 @@ export default function AiCoachModal({
           </div>
         </div>
 
-        {/* 上下文摘要条 */}
+        {/* 上下文记忆与数据摘要条 */}
         <div className="no-scrollbar flex items-center gap-2 overflow-x-auto border-b border-white/[0.06] bg-[#0B0E14]/80 px-4 py-2 text-[11px] font-semibold text-zinc-400">
           <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 tabular-nums text-zinc-300">
             <Dumbbell className="h-3 w-3 text-[#C8FF00]" />
-            近30天 {contextBundle.meta.workoutDaysCount} 次训练
+            近30天 {contextBundle.meta.workoutDaysCount} 练
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 tabular-nums text-zinc-300">
             <UtensilsCrossed className="h-3 w-3 text-sky-400" />
             {contextBundle.meta.dietTrackedDays > 0
-              ? `7日均 ${contextBundle.meta.avgCalories}kcal / ${contextBundle.meta.avgProteinG}g蛋白`
-              : '近7天暂无饮食记录'}
+              ? `7日均 ${contextBundle.meta.avgCalories}kcal / ${contextBundle.meta.avgProteinG}g`
+              : '近期无饮食记录'}
           </span>
+          {chatTurns.length > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#C8FF00]/10 px-2 py-1 tabular-nums text-[#C8FF00]">
+              <Brain className="h-3 w-3" />
+              已联动 {chatTurns.length} 条历史对话
+            </span>
+          )}
           {coachMode === 'plan' && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 tabular-nums text-zinc-300">
               <Layers className="h-3 w-3 text-zinc-400" />
@@ -432,7 +520,9 @@ export default function AiCoachModal({
             /* ================= 模式一：纯咨询问答（动作规范/加片/发力/恢复，绝不改计划） ================= */
             <>
               <div className="flex items-center justify-between">
-                <div className="text-[11px] font-bold text-zinc-400">常问问题（纯答疑，不修改计划）</div>
+                <div className="text-[11px] font-bold text-zinc-400">
+                  常问问题（记忆会自动同步给排课参考）
+                </div>
                 {chatTurns.length > 0 && (
                   <button
                     type="button"
@@ -467,14 +557,12 @@ export default function AiCoachModal({
                 <div className="space-y-3">
                   {chatTurns.map((turn) => (
                     <div key={turn.id} className="space-y-2">
-                      {/* 用户提问气泡 */}
                       <div className="flex justify-end">
                         <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-[#C8FF00] px-3.5 py-2 text-xs font-extrabold leading-relaxed text-zinc-950">
                           {turn.question}
                         </div>
                       </div>
 
-                      {/* 教练解答卡片 */}
                       <div className="rounded-2xl rounded-tl-md border border-white/10 bg-[#131823] p-3.5">
                         <div className="flex items-start gap-2">
                           <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#C8FF00]/15 text-[#C8FF00]">
@@ -521,13 +609,12 @@ export default function AiCoachModal({
                       随时提问动作规范、发力感觉或加片思路
                     </p>
                     <p className="mt-1 text-[11px] text-zinc-500">
-                      此模式专注聊天答疑，不会弹出或修改你的任何训练计划
+                      聊过的伤病、偏好与器械条件会被自动记住，制定计划时直接参考
                     </p>
                   </div>
                 )
               )}
 
-              {/* 问答加载中 */}
               {chatLoading && (
                 <div className="space-y-2">
                   {chatPendingQ && (
@@ -544,7 +631,6 @@ export default function AiCoachModal({
                 </div>
               )}
 
-              {/* 问答错误 */}
               {!chatLoading && chatError && (
                 <div className="rounded-2xl border border-red-500/35 bg-red-500/12 p-3.5">
                   <div className="flex items-start gap-2.5">
@@ -582,36 +668,47 @@ export default function AiCoachModal({
               )}
             </>
           ) : (
-            /* ================= 模式二：制定 / 调整训练计划（带预览与自动预填数值） ================= */
+            /* ================= 模式二：制定 / 调整训练计划（先专业问诊，再预览一键替换旧计划） ================= */
             <>
-              <div>
-                <div className="mb-2 text-[11px] font-bold text-zinc-400">计划快捷指令</div>
-                <div className="flex flex-wrap gap-2">
-                  {planQuickChips.map((chip) => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      disabled={planLoading}
-                      onClick={() => {
-                        setPlanInput(chip.prompt);
-                        runPlanRequest(chip.prompt);
-                      }}
-                      className="rounded-full border border-white/12 bg-[#161C28] px-3 py-1.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/50 hover:text-[#C8FF00] active:scale-95 disabled:opacity-50"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex items-center justify-between">
+                <div className="text-[11px] font-bold text-zinc-400">计划快捷指令</div>
+                {(planTurns.length > 0 || planResult) && (
+                  <button
+                    type="button"
+                    onClick={handleResetPlanSession}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重新问诊</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {planQuickChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    disabled={planLoading}
+                    onClick={() => {
+                      setPlanInput(chip.prompt);
+                      runPlanRequest(chip.prompt);
+                    }}
+                    className="rounded-full border border-white/12 bg-[#161C28] px-3 py-1.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/50 hover:text-[#C8FF00] active:scale-95 disabled:opacity-50"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
 
               {planLoading && (
                 <div className="rounded-3xl border border-[#C8FF00]/25 bg-[#131823] p-5 text-center">
                   <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#C8FF00]" />
                   <div className="mt-2.5 text-sm font-extrabold text-white">
-                    AI 教练正在生成训练方案与建议重量...
+                    AI 私教正在结合你的历史对话与数据评估排课...
                   </div>
                   <p className="mt-1 line-clamp-2 text-[11px] text-zinc-400">
-                    当前指令：{lastPlanPrompt}
+                    当前需求：{lastPlanPrompt}
                   </p>
                 </div>
               )}
@@ -652,9 +749,104 @@ export default function AiCoachModal({
                 </div>
               )}
 
-              {!planLoading && planResult && (
+              {/* === 阶段 A：AI 私教专业问诊卡片（信息不全时先问清再出计划） === */}
+              {!planLoading && isNeedInfo && (
+                <section className="animate-slide-up space-y-3.5 rounded-3xl border border-[#C8FF00]/30 bg-gradient-to-b from-[#161D2A] to-[#111620] p-4">
+                  <div className="flex items-start gap-2">
+                    <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#C8FF00]/15 text-[#C8FF00]">
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <span className="rounded bg-[#C8FF00]/15 px-1.5 py-0.5 text-[10px] font-black text-[#C8FF00]">
+                        排课前专业问诊
+                      </span>
+                      <h3 className="mt-1 text-sm font-black leading-snug text-white">
+                        {planResult.summary}
+                      </h3>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {planResult.questions.map((q, idx) => {
+                      const picked = intakeSelections[q.id] || '';
+                      return (
+                        <div
+                          key={q.id}
+                          className="rounded-2xl border border-white/[0.07] bg-[#0C1017] p-3"
+                        >
+                          <div className="text-xs font-extrabold text-zinc-100">
+                            <span className="mr-1.5 text-[#C8FF00]">{idx + 1}.</span>
+                            {q.question}
+                          </div>
+                          {q.options?.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {q.options.map((opt) => {
+                                const isSelected = picked === opt;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() =>
+                                      setIntakeSelections((prev) => ({
+                                        ...prev,
+                                        [q.id]: isSelected ? '' : opt,
+                                      }))
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-all active:scale-95 ${
+                                      isSelected
+                                        ? 'border-[#C8FF00] bg-[#C8FF00] text-zinc-950'
+                                        : 'border-white/10 bg-[#151B27] text-zinc-300 hover:border-white/25 hover:text-white'
+                                    }`}
+                                  >
+                                    {isSelected && <Check className="h-3 w-3 stroke-[3]" />}
+                                    <span>{opt}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 自由补充输入框 */}
+                  <input
+                    type="text"
+                    value={intakeExtraText}
+                    onChange={(e) => setIntakeExtraText(e.target.value)}
+                    placeholder="其他补充要求（选填）：如左肩轻微不适、重点想强化背宽..."
+                    className="h-10 w-full rounded-xl border border-white/12 bg-[#0B0E14] px-3 text-xs font-medium text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
+                  />
+
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleSubmitIntakeAnswers}
+                      className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>提交要求，生成专属计划</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runPlanRequest(
+                          `${lastPlanPrompt || '帮我制定训练计划'}（跳过补充，请直接按我现有记录和档案出方案）`,
+                          { forceGenerate: true }
+                        )
+                      }
+                      className="flex h-9 w-full items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-[11px] font-bold text-zinc-400 hover:text-zinc-200 active:scale-95"
+                    >
+                      跳过问诊，直接按现有数据生成
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {/* === 阶段 B：最终计划点评 + 可视化预览 + 一键自动替换旧计划 === */}
+              {!planLoading && planResult && !isNeedInfo && (
                 <div className="space-y-3.5">
-                  {/* 简洁点评卡片 */}
                   <section className="rounded-3xl border border-white/10 bg-[#131823] p-4">
                     <div className="flex items-center gap-2">
                       <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#C8FF00]/15 text-[#C8FF00]">
@@ -680,21 +872,20 @@ export default function AiCoachModal({
                     )}
                   </section>
 
-                  {/* 可视化计划变更预览卡片（仅当 AI 确实产出计划变更方案时显示） */}
                   {planAction && proposedPlans.length > 0 && (
                     <section className="rounded-3xl border border-[#C8FF00]/30 bg-gradient-to-b from-[#161D2A] to-[#111620] p-4">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-1.5">
                             <span className="rounded bg-[#C8FF00]/15 px-1.5 py-0.5 text-[10px] font-black text-[#C8FF00]">
-                              变更预览
+                              方案预览
                             </span>
                             <h3 className="text-sm font-black text-white">
                               {proposedPlans.length > 1
-                                ? `建议新建 ${proposedPlans.length} 套训练计划`
+                                ? `已定制 ${proposedPlans.length} 套完整分化计划`
                                 : planAction.mode === 'update_current' && activePlan
                                   ? `建议调整「${activePlan.name}」`
-                                  : `建议方案：${proposedPlans[0].name}`}
+                                  : `专属方案：${proposedPlans[0].name}`}
                             </h3>
                           </div>
                           {planAction.reason && (
@@ -707,7 +898,10 @@ export default function AiCoachModal({
 
                       <div className="mt-3 space-y-3">
                         {proposedPlans.map((plan, pIdx) => {
-                          const showDiff = isSinglePlanProposal && singleDiff;
+                          const showDiff =
+                            isSinglePlanProposal &&
+                            planAction.mode === 'update_current' &&
+                            singleDiff;
                           const rows = showDiff ? singleDiff.items : plan.exercises;
 
                           return (
@@ -782,7 +976,7 @@ export default function AiCoachModal({
 
                               {showDiff && singleDiff.removed.length > 0 && (
                                 <div className="mt-2 rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-1.5 text-[11px] text-zinc-500">
-                                  若应用到当前计划，将替换/移除：
+                                  应用到当前计划将替换/移除：
                                   <span className="text-zinc-300">
                                     {singleDiff.removed.map((r) => r.name).join('、')}
                                   </span>
@@ -793,70 +987,66 @@ export default function AiCoachModal({
                         })}
                       </div>
 
+                      {/* 确认写入操作区：新建计划默认自动删除旧计划，免手动清理 */}
                       {appliedLabel ? (
                         <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/15 py-2.5 text-xs font-extrabold text-emerald-300">
                           <CheckCircle2 className="h-4 w-4" />
                           <span>{appliedLabel}</span>
                         </div>
-                      ) : isSinglePlanProposal ? (
+                      ) : isSinglePlanProposal && planAction.mode === 'update_current' && activePlan ? (
                         <div className="mt-3.5 space-y-2">
-                          {planAction.mode === 'update_current' && activePlan ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={handleClickApplyCurrent}
-                                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
-                              >
-                                <RefreshCw className="h-3.5 w-3.5 stroke-[2.6]" />
-                                <span>应用到当前计划「{activePlan.name}」</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleClickCreatePlans}
-                                className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                                <span>改为一键新建计划</span>
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={handleClickCreatePlans}
-                                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
-                              >
-                                <Plus className="h-4 w-4 stroke-[2.8]" />
-                                <span>一键新建计划「{proposedPlans[0].name}」</span>
-                              </button>
-                              {activePlan && (
-                                <button
-                                  type="button"
-                                  onClick={handleClickApplyCurrent}
-                                  className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
-                                >
-                                  <RefreshCw className="h-3.5 w-3.5" />
-                                  <span>应用到当前计划「{activePlan.name}」</span>
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="mt-3.5">
                           <button
                             type="button"
-                            onClick={handleClickCreatePlans}
+                            onClick={handleClickApplyCurrent}
                             className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
                           >
-                            <Plus className="h-4 w-4 stroke-[2.8]" />
-                            <span>一键新建全部 {proposedPlans.length} 套计划</span>
+                            <RefreshCw className="h-3.5 w-3.5 stroke-[2.6]" />
+                            <span>应用到当前计划「{activePlan.name}」</span>
+                          </button>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={handleClickReplaceAllPlans}
+                              className="flex h-10 items-center justify-center gap-1 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>清空旧计划换新</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleClickAppendPlans}
+                              className="flex h-10 items-center justify-center gap-1 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>保留旧计划追加</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-3.5 space-y-2">
+                          <button
+                            type="button"
+                            onClick={handleClickReplaceAllPlans}
+                            className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
+                          >
+                            <RefreshCw className="h-4 w-4 stroke-[2.6]" />
+                            <span>
+                              确认生成并自动删除旧计划（写入 {proposedPlans.length} 套）
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClickAppendPlans}
+                            className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-300 hover:border-white/25 hover:text-white active:scale-[0.98]"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>保留旧计划，仅追加这 {proposedPlans.length} 套</span>
                           </button>
                         </div>
                       )}
 
                       <p className="mt-2 text-center text-[10px] text-zinc-500">
-                        确认后将自动填入每组建议重量与次数，开练直接点 ✓ 打卡即可（仍可随时修改）
+                        自动删除旧计划仅清理顶部模板列表，所有历史打卡记录与战绩日历均完整保留
                       </p>
                     </section>
                   )}
@@ -867,10 +1057,10 @@ export default function AiCoachModal({
                 <div className="rounded-3xl border border-dashed border-white/10 bg-[#0D1119]/70 px-4 py-6 text-center">
                   <ClipboardList className="mx-auto h-6 w-6 text-[#C8FF00]/80" />
                   <p className="mt-2 text-xs font-bold text-zinc-200">
-                    点击上方快捷指令，或描述想生成的训练分化
+                    告诉教练你的目标，AI 会结合以往对话先问全关键要求
                   </p>
                   <p className="mt-1 text-[11px] text-zinc-500">
-                    确认前会先展示完整动作与每组预填重量预览，绝不静默覆盖
+                    确认方案后可一键自动清理旧计划并预填每组重量与次数
                   </p>
                 </div>
               )}
@@ -896,7 +1086,9 @@ export default function AiCoachModal({
               placeholder={
                 coachMode === 'chat'
                   ? '问动作规范、呼吸发力、加片瓶颈...（不改计划）'
-                  : '输入计划需求，如：生成一周4练上下肢分化...'
+                  : isNeedInfo
+                    ? '直接回复你的目标/天数/器械/伤病要求...'
+                    : '描述想要的计划，如：一周4练增肌、单次60分钟...'
               }
               className="h-11 min-w-0 flex-1 rounded-2xl border border-white/12 bg-[#0B0E14] px-3.5 text-xs font-medium text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00] disabled:opacity-60"
             />

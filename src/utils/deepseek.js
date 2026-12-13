@@ -10,6 +10,38 @@ export const DEEPSEEK_MODEL = 'deepseek-chat';
 // DeepSeek 官方原生多模态视觉模型（支持图片输入与 JSON Mode）
 export const DEEPSEEK_VISION_MODEL = 'deepseek-flash';
 const DEFAULT_TIMEOUT_MS = 35000;
+const AI_COACH_HISTORY_STORAGE_KEY = 'ironlog_ai_coach_history_v1';
+
+/**
+ * 持久化 AI 教练的问答记录与计划问诊上下文（用于跨对话记忆用户偏好、伤病与要求）
+ */
+export function loadCoachHistory() {
+  try {
+    const raw = window.localStorage.getItem(AI_COACH_HISTORY_STORAGE_KEY);
+    if (!raw) return { chatTurns: [], planTurns: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      chatTurns: Array.isArray(parsed?.chatTurns) ? parsed.chatTurns.slice(-10) : [],
+      planTurns: Array.isArray(parsed?.planTurns) ? parsed.planTurns.slice(-8) : [],
+    };
+  } catch {
+    return { chatTurns: [], planTurns: [] };
+  }
+}
+
+export function saveCoachHistory({ chatTurns = [], planTurns = [] }) {
+  try {
+    window.localStorage.setItem(
+      AI_COACH_HISTORY_STORAGE_KEY,
+      JSON.stringify({
+        chatTurns: Array.isArray(chatTurns) ? chatTurns.slice(-10) : [],
+        planTurns: Array.isArray(planTurns) ? planTurns.slice(-8) : [],
+      })
+    );
+  } catch (err) {
+    console.warn('Failed to save coach history:', err);
+  }
+}
 
 /**
  * 读取本机保存的 DeepSeek API Key（严禁写死在代码中，且绝不纳入备份 JSON）
@@ -625,31 +657,117 @@ function normalizeCoachPlanAction(rawAction, allExercises = []) {
   };
 }
 
+function normalizeCoachQuestions(rawQuestions) {
+  if (!Array.isArray(rawQuestions)) return [];
+  return rawQuestions
+    .map((q, idx) => {
+      if (typeof q === 'string' && q.trim()) {
+        return { id: `q-${idx + 1}`, question: q.trim(), options: [] };
+      }
+      if (!q || typeof q !== 'object') return null;
+      const text = String(q.question || q.text || '').trim();
+      if (!text) return null;
+      const options = Array.isArray(q.options)
+        ? q.options
+            .map((opt) => String(opt || '').trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      return {
+        id: String(q.id || `q-${idx + 1}`),
+        question: text,
+        options,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
 /**
- * 调用 AI 训练教练分析近况并给出可选计划变更建议
+ * 调用 AI 训练教练：支持结合过往问答记忆 + 当前多轮问诊，先问全关键要求再输出计划方案
  */
-export async function requestAiCoach({ apiKey, userPrompt, contextPayload, allExercises = [] }) {
-  const systemPrompt = `你是「极简健身」App 的专业力量训练与营养教练。请基于用户的真实训练历史、当前训练计划、近7天饮食均值和动作库，给出简明、务实、可执行的中文建议。
+export async function requestAiCoach({
+  apiKey,
+  userPrompt,
+  contextPayload,
+  allExercises = [],
+  bodyProfile = null,
+  chatTurns = [],
+  planTurns = [],
+  forceGenerate = false,
+}) {
+  // 压缩过往「咨询问答」记忆（保留最近 6 轮中的核心问答，供排课参考伤病/器械/痛点/偏好）
+  const priorChatMemory = (Array.isArray(chatTurns) ? chatTurns.slice(-6) : [])
+    .map((t) => ({
+      user: String(t?.question || '').slice(0, 120),
+      coach: String(t?.answer?.headline || '').slice(0, 100),
+    }))
+    .filter((t) => t.user);
+
+  // 压缩当前「制定计划」多轮对话记忆（含上一轮 AI 追问与用户补充回答）
+  const priorPlanMemory = (Array.isArray(planTurns) ? planTurns.slice(-6) : [])
+    .map((t) => ({
+      role: t?.role === 'coach' ? 'coach' : 'user',
+      text: String(t?.text || '').slice(0, 260),
+    }))
+    .filter((t) => t.text);
+
+  const hasAskedIntakeAlready = priorPlanMemory.some((m) => m.role === 'coach');
+
+  const compactBodyProfile =
+    bodyProfile &&
+    (bodyProfile.weightKg || bodyProfile.heightCm || bodyProfile.age || bodyProfile.extraNote)
+      ? {
+          gender: bodyProfile.gender === 'female' ? '女' : '男',
+          ...(bodyProfile.age ? { age: bodyProfile.age } : {}),
+          ...(bodyProfile.heightCm ? { heightCm: bodyProfile.heightCm } : {}),
+          ...(bodyProfile.weightKg ? { weightKg: bodyProfile.weightKg } : {}),
+          ...(bodyProfile.workoutsPerWeek ? { workoutsPerWeek: bodyProfile.workoutsPerWeek } : {}),
+          ...(bodyProfile.goal ? { goal: bodyProfile.goal } : {}),
+          ...(bodyProfile.extraNote ? { extraNote: bodyProfile.extraNote } : {}),
+        }
+      : null;
+
+  const intakePolicy = forceGenerate
+    ? '【强制直接出方案】用户已要求立即按现有信息生成最终训练计划，本次必须将 status 设为 "ready" 并直接输出完整 planAction，禁止再反问（questions 必须为空数组）。'
+    : `【专业私教问诊规则（极其重要）】
+- 在直接排课前，先仔细检查用户的：当前输入、priorPlanMemory（本轮/历史排课对话）、priorChatMemory（过往问答聊天）、bodyProfile（身体档案）和 recentWorkouts（训练记录）。
+- 定制科学训练计划需要掌握 4 类核心信息：① 训练目标与重点强化部位（增肌/减脂保肌/突破三大项/弱项部位）；② 每周可练天数与单次时长（如一周4练·60分钟）；③ 器械环境（商业健身房全器械/居家哑铃等）；④ 伤病史、关节不适或动作避忌。
+- 如果上述核心信息仍有明显缺失（且无法从 priorChatMemory / priorPlanMemory / bodyProfile / 用户当前指令中明确推断），${hasAskedIntakeAlready ? '且你认为仍有极关键遗漏' : '请在首次排课前'}将 status 设为 "need_info"，planAction 设为 null，在 questions 中提出 2~4 个精准、简短的专业问题，并为每个问题提供 3~4 个单手可点选的 options 快捷选项！
+- 严禁重复询问用户已经在对话、身体档案或本次指令中提到过的信息！
+- 一旦用户已回答了追问，或信息已经足够明确（例如用户在指令中已说清分化天数、目标或仅要求“优化当前计划”），立即将 status 设为 "ready" 并直接输出完整可执行的 planAction！不要连续多轮反复追问惹人烦。`;
+
+  const systemPrompt = `你是「极简健身」App 的资深私人力量教练。请结合用户的过往聊天记忆、当前多轮对话、身体档案、近30天训练历史、近7天饮食均值和动作库，先专业问全需求，再定制高度贴合的训练计划。
+
+${intakePolicy}
 
 严格遵守以下规则：
 1. 必须仅输出合法 JSON 对象，禁止输出任何 Markdown 或多余文字。
-2. analysis 必须简洁干练，分点短句（3~5 条，每条不超过 45 字），直接引用用户数据给具体建议（如某动作加片 2.5kg、补足蛋白质等），绝不写长篇废话。
-3. 【严格防误触】仅当用户明确要求「新建计划 / 生成分化 / 优化或修改当前计划 / 替换动作 / 增减组数」时才返回 planAction；如果用户只是询问动作规范、发力技巧、呼吸方法、疼痛排查、加片思路或纯问答咨询，必须将 planAction 设为 null，严禁强行弹出修改训练计划！
+2. analysis 必须简洁干练，分点短句（3~5 条，每条不超过 45 字），直接引用用户数据与过往对话细节（如伤病避坑、加片建议、饮食匹配），绝不写长篇废话。
+3. 【严格防误触】如果用户只是询问动作规范、发力技巧、呼吸方法或纯答疑，而非要求新建/修改计划，必须将 status 设为 "ready"、planAction 设为 null、questions 设为空数组。
 4. 生成或调整计划中的每个动作，必须**优先从 exerciseCatalog 清单（格式 "id|名称|肌群"）中选取完全一致的 exerciseId 与 name**；仅当动作库确实没有合适动作时才留空 exerciseId。
-5. 如果用户要求多天分化（如一周4练上下肢分化），请在 planAction.plans 数组中返回对应的多套计划（如4套），mode 设为 "create"，并从以下主题色中挑选：#C8FF00, #00E5FF, #FF6B00, #FF3366, #A855F7, #FFB800。
+5. 如果生成多天分化（如一周4练上下肢分化、三分化推拉腿），请在 planAction.plans 数组中返回对应的多套计划，mode 设为 "create"，并从以下主题色中挑选：#C8FF00, #00E5FF, #FF6B00, #FF3366, #A855F7, #FFB800。
 6. 单次训练计划通常 4~6 个动作，defaultSets 通常 3~5 组。
 7. 【极其重要】planAction 中每个动作都必须提供 targetSets 数组（长度与 defaultSets 一致），用于确认后自动填入训练打卡卡片的重量(kg)和次数，让用户直接点打卡即可：
-   - 请参考 recentWorkouts 中用户的实际力量水平给出合理且可渐进超负荷的具体数值（支持 0.5kg 步进，如 22.5、67.5）。
-   - 自重动作（如引体向上、双杠臂屈伸、卷腹等）weight 填 0；无历史记录的新动作请按用户相近动作的力量水平估算保守起步重量。
-   - targetSets 中每一项必须为 {"weight": 数字, "reps": 正整数}。
+   - 参考 recentWorkouts 中用户的实际力量水平给出合理且渐进超负荷的具体数值（支持 0.5kg 步进，如 22.5、67.5）。
+   - 自重动作（如引体向上、双杠臂屈伸、卷腹等）weight 填 0；无历史记录的新动作按相近动作力量水平保守估算起步重量。
+   - targetSets 每一项必须为 {"weight": 数字, "reps": 正整数}。
 
 输出 JSON 结构：
 {
-  "summary": "一句话核心结论（28字以内）",
+  "status": "need_info" 或 "ready",
+  "summary": "一句话核心结论或问诊开场白（30字以内）",
+  "questions": [
+    {
+      "id": "q1",
+      "question": "简短专业问题（24字以内）",
+      "options": ["快捷选项1", "快捷选项2", "快捷选项3"]
+    }
+  ],
   "analysis": ["短句建议1", "短句建议2", "短句建议3"],
   "planAction": null 或 {
     "mode": "create" 或 "update_current",
-    "reason": "一句话说明调整目的（30字以内）",
+    "reason": "一句话说明计划设计思路（32字以内）",
     "plans": [
       {
         "name": "计划名称（不超过12字）",
@@ -673,10 +791,19 @@ export async function requestAiCoach({ apiKey, userPrompt, contextPayload, allEx
   }
 }`;
 
-  const userMessage = `【用户需求】
+  const userMessage = `【用户最新需求 / 补充回复】
 ${String(userPrompt || '').trim()}
 
-【用户数据摘要（JSON）】
+【过往问答聊天记忆（如有，供参考伤病/偏好/器材）】
+${JSON.stringify(priorChatMemory)}
+
+【当前排课多轮对话上下文】
+${JSON.stringify(priorPlanMemory)}
+
+【用户身体档案】
+${JSON.stringify(compactBodyProfile)}
+
+【用户训练与饮食数据摘要（JSON）】
 ${JSON.stringify(contextPayload)}`;
 
   const raw = await callDeepSeekJson({
@@ -690,17 +817,23 @@ ${JSON.stringify(contextPayload)}`;
     timeoutMs: 45000,
   });
 
-  const summary = String(raw.summary || '').trim() || '已完成近期训练与饮食数据分析';
+  const questions = forceGenerate ? [] : normalizeCoachQuestions(raw.questions);
+  const planAction = normalizeCoachPlanAction(raw.planAction, allExercises);
+  const isNeedInfo = !forceGenerate && raw.status === 'need_info' && questions.length > 0 && !planAction;
+
+  const summary =
+    String(raw.summary || '').trim() ||
+    (isNeedInfo ? '先确认几个关键信息，为你量身定制计划' : '已为你定制专属训练方案');
   const analysis = Array.isArray(raw.analysis)
     ? raw.analysis.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 6)
     : [];
 
-  const planAction = normalizeCoachPlanAction(raw.planAction, allExercises);
-
   return {
+    status: isNeedInfo ? 'need_info' : 'ready',
     summary,
+    questions: isNeedInfo ? questions : [],
     analysis,
-    planAction,
+    planAction: isNeedInfo ? null : planAction,
   };
 }
 

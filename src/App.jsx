@@ -680,10 +680,8 @@ export default function App() {
     [deepseekApiKey]
   );
 
-  const handleAiCreatePlans = (proposedPlans) => {
-    if (!Array.isArray(proposedPlans) || proposedPlans.length === 0) return;
-
-    const createdPlans = proposedPlans.map((p) => ({
+  const buildAiPlanObjects = (proposedPlans) =>
+    proposedPlans.map((p) => ({
       id: generateId('plan'),
       name: p.name,
       color: p.color || '#C8FF00',
@@ -699,6 +697,38 @@ export default function App() {
           : {}),
       })),
     }));
+
+  const handleAiReplaceAllPlans = (proposedPlans) => {
+    if (!Array.isArray(proposedPlans) || proposedPlans.length === 0) return;
+    const createdPlans = buildAiPlanObjects(proposedPlans);
+
+    setWorkoutPlans(createdPlans);
+    setSession((prev) => {
+      const nextTodayWorkouts = {};
+      createdPlans.forEach((plan) => {
+        nextTodayWorkouts[plan.id] = createTodayWorkoutFromPlan(plan, null, {
+          applyTargetSets: true,
+        });
+      });
+      return {
+        ...prev,
+        activeTab: 'training',
+        activePlanId: createdPlans[0].id,
+        todayWorkouts: nextTodayWorkouts,
+        restTimer: null,
+      };
+    });
+
+    if (createdPlans.length === 1) {
+      showToast(`已替换旧计划为「${createdPlans[0].name}」并预填建议数值`);
+    } else {
+      showToast(`已清空旧计划，写入 ${createdPlans.length} 套新计划并预填数值`);
+    }
+  };
+
+  const handleAiCreatePlans = (proposedPlans) => {
+    if (!Array.isArray(proposedPlans) || proposedPlans.length === 0) return;
+    const createdPlans = buildAiPlanObjects(proposedPlans);
 
     setWorkoutPlans((prev) => [...prev, ...createdPlans]);
     setSession((prev) => {
@@ -717,9 +747,9 @@ export default function App() {
     });
 
     if (createdPlans.length === 1) {
-      showToast(`已新建「${createdPlans[0].name}」并自动填入建议重量与次数`);
+      showToast(`已追加计划「${createdPlans[0].name}」并自动填入建议重量与次数`);
     } else {
-      showToast(`已新建 ${createdPlans.length} 套计划并自动填入建议数值`);
+      showToast(`已追加 ${createdPlans.length} 套计划并自动填入建议数值`);
     }
   };
 
@@ -1289,6 +1319,7 @@ export default function App() {
           dietTargets={dietTargets}
           allExercises={allExercises}
           todayDate={todayDate}
+          onReplaceAllPlans={handleAiReplaceAllPlans}
           onCreatePlans={handleAiCreatePlans}
           onApplyToCurrentPlan={handleAiApplyToCurrentPlan}
           onGoConfigureKey={handleGoConfigureKey}
