@@ -32,7 +32,7 @@ export default function ExerciseLibraryView({
   return (
     <div className={hasActiveTimer ? 'pb-52' : 'pb-24'}>
       {/* 顶部固定搜索与肌群筛选 */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 pt-4 pb-3 backdrop-blur-xl">
+      <header className="pt-safe-header sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 pb-3 backdrop-blur-xl">
         <div className="flex items-center justify-between gap-2 px-4">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400">

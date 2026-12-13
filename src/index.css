@@ -3,6 +3,8 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --app-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
   }
 
   html,
@@ -31,6 +33,15 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* 顶部固定栏与全局提示兼容安卓/iOS 状态栏安全区（桌面端自动为 0px） */
+.pt-safe-header {
+  padding-top: calc(16px + var(--app-safe-top));
+}
+
+.toast-safe-top {
+  top: calc(16px + var(--app-safe-top));
 }
 
 /* 横向胶囊栏隐藏滚动条 */

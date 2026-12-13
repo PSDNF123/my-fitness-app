@@ -24,7 +24,7 @@ export default function RestTimerBar({
   return (
     <div
       className="fixed bottom-[78px] left-1/2 z-50 w-full max-w-[430px] -translate-x-1/2 px-3"
-      style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
+      style={{ marginBottom: 'var(--app-safe-bottom)' }}
     >
       <div
         className={`animate-slide-up overflow-hidden rounded-3xl border shadow-[0_14px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl ${

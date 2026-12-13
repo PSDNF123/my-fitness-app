@@ -137,7 +137,7 @@ export default function DietView({
   return (
     <div className={hasActiveTimer ? 'pb-52' : 'pb-24'}>
       {/* 顶部日期栏 + AI 饮食助手 + 目标设置按钮 */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 px-4 pt-4 pb-3 backdrop-blur-xl">
+      <header className="pt-safe-header sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 px-4 pb-3 backdrop-blur-xl">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1">
             <button

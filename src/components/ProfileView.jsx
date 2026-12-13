@@ -339,7 +339,7 @@ export default function ProfileView({
   return (
     <div className={hasActiveTimer ? 'pb-52' : 'pb-24'}>
       {/* 顶部标题 */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 px-4 pt-4 pb-3 backdrop-blur-xl">
+      <header className="pt-safe-header sticky top-0 z-30 border-b border-white/[0.08] bg-[#0B0D12]/92 px-4 pb-3 backdrop-blur-xl">
         <div className="flex items-center justify-between">
           <div>
             <div className="text-[11px] font-semibold text-zinc-400">个人战绩 · 离线归档</div>

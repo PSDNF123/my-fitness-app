@@ -9,7 +9,7 @@ export default function Toast({ toast }) {
     <div
       role="status"
       aria-live="polite"
-      className="animate-toast-down pointer-events-none fixed top-4 left-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px] -translate-x-1/2"
+      className="animate-toast-down toast-safe-top pointer-events-none fixed left-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px] -translate-x-1/2"
     >
       <div className="flex items-center gap-2.5 rounded-2xl border border-[#C8FF00]/40 bg-[#141922]/95 px-4 py-3 text-xs font-bold text-white shadow-[0_12px_36px_rgba(0,0,0,0.75)] backdrop-blur-xl">
         {isSuccess ? (
