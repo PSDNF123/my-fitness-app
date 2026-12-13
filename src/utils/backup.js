@@ -4,7 +4,7 @@ export const BACKUP_SCHEMA_VERSION = 1;
 
 /**
  * 构造全量离线备份载荷（白名单模式）
- * 安全约束：严禁将任何 API Key（如 ironlog_deepseek_api_key_v1）纳入导出 JSON
+ * 安全约束：严禁将任何 API Key（固定键 MY_FITNESS_DS_API_KEY）纳入导出 JSON，导入恢复时也绝不触碰该键
  */
 export function buildBackupPayload({
   workoutPlans,

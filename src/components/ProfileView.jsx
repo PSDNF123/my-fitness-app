@@ -20,6 +20,8 @@ import {
   Loader2,
   KeyRound,
   Wifi,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -67,6 +69,7 @@ export default function ProfileView({
   dietTargets,
   recentFoods,
   deepseekApiKey = '',
+  focusApiKeySignal = 0,
   hasActiveTimer,
   onSaveDeepSeekApiKey,
   onRestoreBackup,
@@ -190,15 +193,32 @@ export default function ProfileView({
     };
   }, [selectedDate, workoutHistory, dietHistory]);
 
-  // === AI 教练设置（DeepSeek API Key，仅本机保存，绝不进入备份 JSON） ===
+  // === AI 密钥设置（DeepSeek API Key，固化键 MY_FITNESS_DS_API_KEY，与训练/饮食隔离） ===
+  const apiKeyCardRef = useRef(null);
+  const apiKeyInputRef = useRef(null);
   const [apiKeyInput, setApiKeyInput] = useState(deepseekApiKey);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [isEditingKey, setIsEditingKey] = useState(() => !Boolean(deepseekApiKey?.trim()));
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(null); // { type: 'success' | 'error', text: string }
 
   useEffect(() => {
     setApiKeyInput(deepseekApiKey);
+    if (!deepseekApiKey?.trim()) {
+      setIsEditingKey(true);
+    }
   }, [deepseekApiKey]);
+
+  // 从 AI 弹窗点击“去「我的」填写”时，自动滚动到密钥卡片并聚焦输入框
+  useEffect(() => {
+    if (!focusApiKeySignal) return;
+    setIsEditingKey(true);
+    const timer = setTimeout(() => {
+      apiKeyCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      apiKeyInputRef.current?.focus();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [focusApiKeySignal]);
 
   const trimmedInputKey = apiKeyInput.trim();
   const hasSavedKey = Boolean(deepseekApiKey && deepseekApiKey.trim());
@@ -206,13 +226,38 @@ export default function ProfileView({
 
   const handleSaveApiKey = (e) => {
     e?.preventDefault?.();
+    if (!trimmedInputKey && !hasSavedKey) {
+      setConnectionStatus({ type: 'error', text: '请先输入有效的 DeepSeek API Key。' });
+      return;
+    }
     onSaveDeepSeekApiKey?.(trimmedInputKey);
     setConnectionStatus(null);
     if (trimmedInputKey) {
-      onShowToast?.('DeepSeek API Key 已保存到本机');
+      setIsEditingKey(false);
+      setShowApiKey(false);
+      onShowToast?.('API Key 已保存至本机（升级与重置数据不会清空）');
     } else {
-      onShowToast?.('已清除本机 DeepSeek API Key', 'info');
+      setIsEditingKey(true);
+      onShowToast?.('已清空本机 API Key', 'info');
     }
+  };
+
+  const handleStartEditKey = () => {
+    setIsEditingKey(true);
+    setConnectionStatus(null);
+    setTimeout(() => {
+      apiKeyInputRef.current?.focus();
+      apiKeyInputRef.current?.select();
+    }, 30);
+  };
+
+  const handleClearSavedKey = () => {
+    setApiKeyInput('');
+    setShowApiKey(false);
+    setIsEditingKey(true);
+    setConnectionStatus(null);
+    onSaveDeepSeekApiKey?.('');
+    onShowToast?.('已清空本机 API Key', 'info');
   };
 
   const handleTestConnection = async () => {
@@ -233,6 +278,7 @@ export default function ProfileView({
       if (keyToTest !== (deepseekApiKey || '').trim()) {
         onSaveDeepSeekApiKey?.(keyToTest);
       }
+      setIsEditingKey(false);
       setConnectionStatus({
         type: 'success',
         text: `连接成功（${res.latencyMs}ms）· DeepSeek 模型可用`,
@@ -568,116 +614,155 @@ export default function ProfileView({
           </div>
         </section>
 
-        {/* 3. AI 教练设置（DeepSeek API Key 本机独立存储） */}
-        <section className="rounded-3xl border border-white/10 bg-[#131720] p-4">
+        {/* 3. AI 密钥设置（DeepSeek API Key 固化键独立本机持久化） */}
+        <section
+          ref={apiKeyCardRef}
+          className="rounded-3xl border border-white/10 bg-[#131720] p-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#C8FF00]" />
-              <h2 className="text-sm font-extrabold text-white">AI 教练设置（DeepSeek）</h2>
+              <h2 className="text-sm font-extrabold text-white">AI 密钥设置</h2>
+              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-zinc-400">
+                DeepSeek
+              </span>
             </div>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                hasSavedKey
-                  ? 'border border-[#C8FF00]/35 bg-[#C8FF00]/12 text-[#C8FF00]'
-                  : 'border border-white/10 bg-white/[0.04] text-zinc-400'
-              }`}
-            >
-              {hasSavedKey ? '已配置' : '未配置'}
-            </span>
+            {hasSavedKey ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                <span>已配置</span>
+              </span>
+            ) : (
+              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-extrabold text-zinc-400">
+                未配置
+              </span>
+            )}
           </div>
 
           <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
-            用于训练计划分析生成与饮食一句话热量估算。API Key 仅保存在本机，
-            <span className="font-semibold text-zinc-300">备份导出 JSON 时自动排除</span>。
+            密钥独立存于本机安全隔离区，
+            <span className="font-semibold text-zinc-300">
+              版本更新、重置或导入备份均不会清空，且导出 JSON 自动排除
+            </span>
+            。
           </p>
 
           <form onSubmit={handleSaveApiKey} className="mt-3 space-y-2.5">
             <div className="relative">
               <KeyRound className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
               <input
+                ref={apiKeyInputRef}
                 type={showApiKey ? 'text' : 'password'}
                 value={apiKeyInput}
+                readOnly={hasSavedKey && !isEditingKey}
+                onFocus={() => {
+                  if (hasSavedKey && !isEditingKey) setIsEditingKey(true);
+                }}
                 onChange={(e) => {
                   setApiKeyInput(e.target.value);
+                  if (!isEditingKey) setIsEditingKey(true);
                   if (connectionStatus) setConnectionStatus(null);
                 }}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="输入 DeepSeek API Key（sk-...）"
+                placeholder="填入 DeepSeek API Key（sk-...）"
                 aria-label="DeepSeek API Key"
-                className="h-11 w-full rounded-2xl border border-white/12 bg-[#0D1017] pr-20 pl-10 font-mono text-xs font-medium text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00]"
-              />
-              <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
-                {apiKeyInput && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setApiKeyInput('');
-                      setConnectionStatus(null);
-                    }}
-                    aria-label="清空输入框"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 active:scale-90"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowApiKey((v) => !v)}
-                  aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.05] text-zinc-300 hover:text-white active:scale-90"
-                >
-                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="submit"
-                disabled={!isKeyDirty}
-                className={`flex h-10 items-center justify-center gap-1.5 rounded-xl text-xs font-black transition-all active:scale-95 ${
-                  !isKeyDirty
-                    ? 'cursor-not-allowed border border-white/[0.06] bg-white/[0.04] text-zinc-500'
-                    : trimmedInputKey
-                      ? 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.2)]'
-                      : 'border border-red-500/35 bg-red-500/15 text-red-300'
+                className={`h-11 w-full rounded-2xl border pr-12 pl-10 font-mono text-xs font-medium text-white placeholder-zinc-500 outline-none transition-colors ${
+                  hasSavedKey && !isEditingKey
+                    ? 'border-emerald-500/30 bg-[#0D1412] text-emerald-100'
+                    : 'border-white/12 bg-[#0D1017] focus:border-[#C8FF00]'
                 }`}
-              >
-                <span>
-                  {!isKeyDirty
-                    ? hasSavedKey
-                      ? '已保存'
-                      : '保存密钥'
-                    : trimmedInputKey
-                      ? '保存密钥'
-                      : '清除密钥'}
-                </span>
-              </button>
-
+              />
               <button
                 type="button"
-                disabled={testingConnection || !trimmedInputKey}
-                onClick={handleTestConnection}
-                className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition-colors active:scale-95 ${
-                  testingConnection || !trimmedInputKey
-                    ? 'cursor-not-allowed border-white/[0.06] bg-[#0D1017] text-zinc-600'
-                    : 'border-white/12 bg-[#181E2B] text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00]'
-                }`}
+                onClick={() => setShowApiKey((v) => !v)}
+                aria-label={showApiKey ? '隐藏 API Key' : '显示明文 API Key'}
+                title={showApiKey ? '隐藏密钥' : '切换明文显示'}
+                className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg bg-white/[0.06] text-zinc-300 hover:text-white active:scale-90"
               >
-                {testingConnection ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
-                    <span>测试中...</span>
-                  </>
-                ) : (
-                  <>
-                    <Wifi className="h-3.5 w-3.5 text-[#C8FF00]" />
-                    <span>测试连接</span>
-                  </>
-                )}
+                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
+
+            {hasSavedKey && !isEditingKey && !isKeyDirty ? (
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={handleStartEditKey}
+                  className="flex h-10 items-center justify-center gap-1 rounded-xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-95"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>修改</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={testingConnection}
+                  onClick={handleTestConnection}
+                  className="flex h-10 items-center justify-center gap-1 rounded-xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-95 disabled:opacity-60"
+                >
+                  {testingConnection ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
+                      <span>测试中</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wifi className="h-3.5 w-3.5 text-[#C8FF00]" />
+                      <span>测试连接</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleClearSavedKey}
+                  className="flex h-10 items-center justify-center gap-1 rounded-xl border border-red-500/25 bg-red-500/10 text-xs font-bold text-red-300 transition-colors hover:bg-red-500/18 active:scale-95"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>清空</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="submit"
+                  disabled={!trimmedInputKey && !hasSavedKey}
+                  className={`flex h-10 items-center justify-center gap-1.5 rounded-xl text-xs font-black transition-all active:scale-95 ${
+                    !trimmedInputKey && !hasSavedKey
+                      ? 'cursor-not-allowed border border-white/[0.06] bg-white/[0.04] text-zinc-500'
+                      : trimmedInputKey
+                        ? 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.2)]'
+                        : 'border border-red-500/35 bg-red-500/15 text-red-300'
+                  }`}
+                >
+                  <span>{trimmedInputKey ? '保存' : '清空密钥'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={testingConnection || !trimmedInputKey}
+                  onClick={handleTestConnection}
+                  className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition-colors active:scale-95 ${
+                    testingConnection || !trimmedInputKey
+                      ? 'cursor-not-allowed border-white/[0.06] bg-[#0D1017] text-zinc-600'
+                      : 'border-white/12 bg-[#181E2B] text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00]'
+                  }`}
+                >
+                  {testingConnection ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
+                      <span>测试中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wifi className="h-3.5 w-3.5 text-[#C8FF00]" />
+                      <span>测试连接</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </form>
 
           {connectionStatus && (

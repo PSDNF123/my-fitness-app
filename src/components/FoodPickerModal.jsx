@@ -30,6 +30,7 @@ export default function FoodPickerModal({
   recentFoodIds = [],
   apiKey = '',
   onAddFoodEntry,
+  onRequireApiKey,
   onGoConfigureKey,
   onClose,
 }) {
@@ -125,6 +126,10 @@ export default function FoodPickerModal({
   };
 
   const handleAiEstimate = async () => {
+    if (!hasApiKey) {
+      onRequireApiKey?.();
+      return;
+    }
     const cleaned = aiQuery.trim();
     if (!cleaned || aiLoading) return;
 
@@ -585,18 +590,16 @@ export default function FoodPickerModal({
                     <div className="flex min-w-0 items-center gap-2 text-[11px] text-zinc-400">
                       <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                       <span className="leading-snug">
-                        在「我的」配置 DeepSeek API Key 后可用一句话自动估算
+                        请先在「我的」页面填入 API Key
                       </span>
                     </div>
-                    {onGoConfigureKey && (
-                      <button
-                        type="button"
-                        onClick={onGoConfigureKey}
-                        className="h-7 shrink-0 rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 text-[11px] font-extrabold text-amber-200 active:scale-95"
-                      >
-                        去配置
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => (onRequireApiKey ? onRequireApiKey() : onGoConfigureKey?.())}
+                      className="h-7 shrink-0 rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 text-[11px] font-extrabold text-amber-200 active:scale-95"
+                    >
+                      去填写
+                    </button>
                   </div>
                 )}
               </div>

@@ -1,25 +1,39 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { PLAN_THEME_COLORS } from '../data/defaultPlans';
 
-export const DEEPSEEK_API_KEY_STORAGE_KEY = 'ironlog_deepseek_api_key_v1';
+// ⚠️ 固化键名严禁修改！独立于训练/饮食/备份数据存储，确保后续版本更新、重置或导入备份时绝不丢失用户已填 API Key
+export const DEEPSEEK_API_KEY_STORAGE_KEY = 'MY_FITNESS_DS_API_KEY';
+const LEGACY_API_KEY_STORAGE_KEY = 'ironlog_deepseek_api_key_v1';
+
 export const DEEPSEEK_API_URL = 'https://api.deepseek.com/chat/completions';
 export const DEEPSEEK_MODEL = 'deepseek-chat';
 const DEFAULT_TIMEOUT_MS = 35000;
 
 /**
  * 读取本机保存的 DeepSeek API Key（严禁写死在代码中，且绝不纳入备份 JSON）
+ * 兼容从早期键名 ironlog_deepseek_api_key_v1 自动无损迁移至 MY_FITNESS_DS_API_KEY
  */
 export function loadDeepSeekApiKey() {
   try {
     const raw = window.localStorage.getItem(DEEPSEEK_API_KEY_STORAGE_KEY);
-    return typeof raw === 'string' ? raw.trim() : '';
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim();
+    }
+    const legacy = window.localStorage.getItem(LEGACY_API_KEY_STORAGE_KEY);
+    if (typeof legacy === 'string' && legacy.trim()) {
+      const migrated = legacy.trim();
+      window.localStorage.setItem(DEEPSEEK_API_KEY_STORAGE_KEY, migrated);
+      window.localStorage.removeItem(LEGACY_API_KEY_STORAGE_KEY);
+      return migrated;
+    }
+    return '';
   } catch {
     return '';
   }
 }
 
 /**
- * 保存或清除本机 DeepSeek API Key
+ * 保存或清除本机 DeepSeek API Key（仅操作固定键 MY_FITNESS_DS_API_KEY）
  */
 export function saveDeepSeekApiKey(apiKey) {
   const cleaned = String(apiKey || '').trim();
@@ -29,6 +43,7 @@ export function saveDeepSeekApiKey(apiKey) {
     } else {
       window.localStorage.setItem(DEEPSEEK_API_KEY_STORAGE_KEY, cleaned);
     }
+    window.localStorage.removeItem(LEGACY_API_KEY_STORAGE_KEY);
   } catch (err) {
     console.warn('Failed to save DeepSeek API key:', err);
   }

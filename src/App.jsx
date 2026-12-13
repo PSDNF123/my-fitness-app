@@ -1,3 +1,4 @@
+import { KeyRound } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AiCoachModal from './components/AiCoachModal';
 import AiDietModal from './components/AiDietModal';
@@ -79,13 +80,15 @@ export default function App() {
     [customExercises]
   );
 
-  // DeepSeek API Key 独立存储（严禁写入备份 JSON）
+  // DeepSeek API Key 独立存储（固定键 MY_FITNESS_DS_API_KEY，严禁写入备份 JSON）
   const [deepseekApiKey, setDeepseekApiKey] = useState(() => loadDeepSeekApiKey());
   const [isAiCoachOpen, setIsAiCoachOpen] = useState(false);
   const [aiDietState, setAiDietState] = useState({
     isOpen: false,
     mode: 'meal', // 'meal' | 'target'
   });
+  const [aiKeyPromptOpen, setAiKeyPromptOpen] = useState(false);
+  const [focusApiKeySignal, setFocusApiKeySignal] = useState(0);
 
   const [isPlanManagerOpen, setIsPlanManagerOpen] = useState(false);
   const [tutorialExercise, setTutorialExercise] = useState(null);
@@ -650,11 +653,32 @@ export default function App() {
   }, []);
 
   const handleGoConfigureKey = useCallback(() => {
+    setAiKeyPromptOpen(false);
     setIsAiCoachOpen(false);
     setAiDietState((prev) => ({ ...prev, isOpen: false }));
     setFoodPickerState((prev) => ({ ...prev, isOpen: false }));
     setSession((prev) => ({ ...prev, activeTab: 'profile' }));
+    setFocusApiKeySignal((n) => n + 1);
   }, []);
+
+  const handleOpenAiCoachGuarded = useCallback(() => {
+    if (!String(deepseekApiKey || '').trim()) {
+      setAiKeyPromptOpen(true);
+      return;
+    }
+    setIsAiCoachOpen(true);
+  }, [deepseekApiKey]);
+
+  const handleOpenAiDietGuarded = useCallback(
+    (mode = 'meal') => {
+      if (!String(deepseekApiKey || '').trim()) {
+        setAiKeyPromptOpen(true);
+        return;
+      }
+      setAiDietState({ isOpen: true, mode });
+    },
+    [deepseekApiKey]
+  );
 
   const handleAiCreatePlans = (proposedPlans) => {
     if (!Array.isArray(proposedPlans) || proposedPlans.length === 0) return;
@@ -1061,7 +1085,7 @@ export default function App() {
             hasActiveTimer={hasActiveTimer}
             onSelectPlan={handleSelectPlan}
             onOpenPlanManager={() => setIsPlanManagerOpen(true)}
-            onOpenAiCoach={() => setIsAiCoachOpen(true)}
+            onOpenAiCoach={handleOpenAiCoachGuarded}
             onCycleDefaultRest={handleCycleDefaultRest}
             onUpdateSet={handleUpdateSet}
             onToggleSetComplete={handleToggleSetComplete}
@@ -1091,7 +1115,7 @@ export default function App() {
             hasActiveTimer={hasActiveTimer}
             onChangeDate={setSelectedDietDate}
             onOpenAddFood={handleOpenAddFood}
-            onOpenAiDiet={(mode = 'meal') => setAiDietState({ isOpen: true, mode })}
+            onOpenAiDiet={handleOpenAiDietGuarded}
             onUpdateFoodEntry={handleUpdateFoodEntry}
             onDeleteFoodEntry={handleDeleteFoodEntry}
             onSaveTargets={handleSaveDietTargets}
@@ -1107,6 +1131,7 @@ export default function App() {
             dietTargets={dietTargets}
             recentFoods={recentFoods}
             deepseekApiKey={deepseekApiKey}
+            focusApiKeySignal={focusApiKeySignal}
             hasActiveTimer={hasActiveTimer}
             onSaveDeepSeekApiKey={handleSaveDeepSeekApiKey}
             onRestoreBackup={handleRestoreBackup}
@@ -1189,9 +1214,57 @@ export default function App() {
           recentFoodIds={recentFoods}
           apiKey={deepseekApiKey}
           onAddFoodEntry={handleAddFoodEntry}
+          onRequireApiKey={() => setAiKeyPromptOpen(true)}
           onGoConfigureKey={handleGoConfigureKey}
           onClose={() => setFoodPickerState((prev) => ({ ...prev, isOpen: false }))}
         />
+
+        {/* 未填写 API Key 时的友好提示弹窗 */}
+        {aiKeyPromptOpen && (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm">
+            <button
+              type="button"
+              aria-label="关闭密钥提示弹窗"
+              onClick={() => setAiKeyPromptOpen(false)}
+              className="absolute inset-0 h-full w-full cursor-default"
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="需要配置 API Key"
+              className="animate-slide-up relative z-10 w-full max-w-[340px] rounded-3xl border border-[#C8FF00]/30 bg-[#121620] p-5 shadow-2xl"
+            >
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#C8FF00]/15 text-[#C8FF00]">
+                <KeyRound className="h-6 w-6" />
+              </div>
+              <h3 className="mt-3.5 text-center text-base font-black text-white">
+                尚未配置 AI 密钥
+              </h3>
+              <p className="mt-1.5 text-center text-sm font-bold text-zinc-200">
+                请先在「我的」页面填入 API Key
+              </p>
+              <p className="mt-1.5 text-center text-[11px] leading-relaxed text-zinc-400">
+                密钥仅保存在你的设备本地，不会上传第三方；后续版本更新或导入备份也不会清空。
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAiKeyPromptOpen(false)}
+                  className="h-11 rounded-xl border border-white/10 bg-white/[0.05] text-xs font-bold text-zinc-300 active:scale-95"
+                >
+                  稍后再说
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGoConfigureKey}
+                  className="h-11 rounded-xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_18px_rgba(200,255,0,0.28)] active:scale-95"
+                >
+                  去「我的」填写
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* AI 饮食助手底部抽屉（记一餐估热量 / 身体数据算目标） */}
         <AiDietModal
