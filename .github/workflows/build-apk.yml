@@ -41,6 +41,20 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
+      - name: Restore persistent signing keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/myfitness-debug.keystore"
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_PATH"
+            echo "ANDROID_DEBUG_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "✅ Persistent keystore restored; verifying certificate:"
+            keytool -list -v -keystore "$KEYSTORE_PATH" -storepass android | grep -E "Alias name:|Valid from:|SHA256:" || true
+          else
+            echo "⚠️ ANDROID_DEBUG_KEYSTORE_BASE64 is not configured; falling back to ephemeral debug keystore."
+          fi
+
       - name: Prepare Gradle wrapper
         run: |
           sed -i 's/\r$//' android/gradlew
@@ -50,8 +64,10 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk MyFitness-debug.apk
+      - name: Rename APK and verify signing certificate
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk MyFitness-debug.apk
+          keytool -printcert -jarfile MyFitness-debug.apk | grep -E "Owner:|Valid from:|SHA256:" || true
 
       - name: Upload MyFitness-debug.apk artifact
         uses: actions/upload-artifact@v4
