@@ -9,10 +9,17 @@ import {
   UtensilsCrossed,
   SlidersHorizontal,
   Check,
+  Camera,
+  Image as ImageIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { estimateDietTargetsWithAi, estimateFoodWithAi } from '../utils/deepseek';
+import { useEffect, useRef, useState } from 'react';
+import {
+  estimateDietTargetsWithAi,
+  estimateFoodWithAi,
+  estimateFoodWithAiImage,
+} from '../utils/deepseek';
 import { loadBodyProfile, MEAL_TYPES, saveBodyProfile } from '../utils/dietStore';
+import { compressImageFileToDataUrl } from '../utils/image';
 
 const GOAL_OPTIONS = [
   { id: 'cut', label: '减脂' },
@@ -40,9 +47,13 @@ export default function AiDietModal({
 }) {
   const [mode, setMode] = useState(initialMode);
 
-  // === Tab 1: 一句话记一餐 ===
+  // === Tab 1: 一句话 / 拍照记一餐 ===
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
   const [mealType, setMealType] = useState(getDefaultMealTypeByTime);
   const [foodQuery, setFoodQuery] = useState('');
+  const [foodPhoto, setFoodPhoto] = useState(null); // { dataUrl, sizeKB }
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [foodLoading, setFoodLoading] = useState(false);
   const [foodError, setFoodError] = useState('');
   const [foodResult, setFoodResult] = useState(null); // { name, calories, protein, carbs, fat, note }
@@ -80,17 +91,45 @@ export default function AiDietModal({
     if (targetError) setTargetError('');
   };
 
-  // 调用 AI 估算一餐热量
+  // 选择或拍摄餐食图片并前端压缩
+  const handlePickPhotoFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+
+    setPhotoProcessing(true);
+    setFoodError('');
+    try {
+      const compressed = await compressImageFileToDataUrl(file, {
+        maxSide: 1024,
+        quality: 0.76,
+      });
+      setFoodPhoto({ dataUrl: compressed.dataUrl, sizeKB: compressed.sizeKB });
+    } catch (err) {
+      setFoodError(err?.message || '图片处理失败，请重试。');
+    } finally {
+      setPhotoProcessing(false);
+    }
+  };
+
+  // 调用 AI 估算一餐热量（支持拍照识图 / 文本 / 图文混合）
   const handleEstimateMeal = async () => {
     const cleaned = foodQuery.trim();
-    if (!cleaned || foodLoading) return;
+    if ((!cleaned && !foodPhoto) || foodLoading || photoProcessing) return;
 
     setFoodLoading(true);
     setFoodError('');
     setFoodFormError('');
 
     try {
-      const res = await estimateFoodWithAi({ apiKey, description: cleaned });
+      const res = foodPhoto
+        ? await estimateFoodWithAiImage({
+            apiKey,
+            imageDataUrl: foodPhoto.dataUrl,
+            description: cleaned,
+          })
+        : await estimateFoodWithAi({ apiKey, description: cleaned });
+
       setFoodResult({
         name: res.name,
         calories: String(res.calories),
@@ -98,6 +137,7 @@ export default function AiDietModal({
         carbs: String(res.carbs),
         fat: String(res.fat),
         note: res.note,
+        fromImage: Boolean(foodPhoto),
       });
     } catch (err) {
       setFoodError(err?.message || 'AI 估算失败，请稍后重试。');
@@ -140,13 +180,14 @@ export default function AiDietModal({
       mealType,
       foodId: null,
       name: trimmedName,
-      amountText: 'AI 估算',
+      amountText: foodResult.fromImage ? 'AI 识图' : 'AI 估算',
       calories: Math.round(calNum),
       protein: Math.round(proNum * 10) / 10,
       carbs: Math.round(carbsNum * 10) / 10,
       fat: Math.round(fatNum * 10) / 10,
     });
     setFoodQuery('');
+    setFoodPhoto(null);
     setFoodResult(null);
     onClose?.();
   };
@@ -213,7 +254,7 @@ export default function AiDietModal({
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              一句话估热量直接入账 · 输入身体数据算每日目标
+              拍照/一句话估热量直接入账 · 身体数据算每日目标
             </p>
           </div>
 
@@ -310,17 +351,96 @@ export default function AiDietModal({
                 </div>
               </div>
 
-              {/* 自然语言输入与 AI 估算触发 */}
+              {/* 拍照 / 选图 + 自然语言输入与 AI 估算触发 */}
               <div className="rounded-2xl border border-white/10 bg-[#131823] p-3">
-                <label
-                  htmlFor="ai-diet-meal-input"
-                  className="mb-1.5 block text-xs font-extrabold text-zinc-200"
-                >
-                  告诉我你吃了什么
-                </label>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="ai-diet-meal-input"
+                    className="text-xs font-extrabold text-zinc-200"
+                  >
+                    拍照识图或一句话描述
+                  </label>
+                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400">
+                    {foodPhoto ? 'deepseek-flash 识图' : '支持图文混合'}
+                  </span>
+                </div>
+
+                {/* 拍照 / 相册按钮 */}
+                <div className="mb-2.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={foodLoading || photoProcessing}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#C8FF00]/35 bg-[#C8FF00]/10 text-xs font-extrabold text-[#C8FF00] transition-colors hover:bg-[#C8FF00]/18 active:scale-95 disabled:opacity-50"
+                  >
+                    <Camera className="h-4 w-4" />
+                    <span>拍照识热量</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={foodLoading || photoProcessing}
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-[#0B0E14] text-xs font-bold text-zinc-200 transition-colors hover:border-white/25 hover:text-white active:scale-95 disabled:opacity-50"
+                  >
+                    <ImageIcon className="h-4 w-4 text-sky-400" />
+                    <span>相册选图</span>
+                  </button>
+                </div>
+
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handlePickPhotoFile}
+                  className="hidden"
+                />
+                <input
+                  ref={galleryInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePickPhotoFile}
+                  className="hidden"
+                />
+
+                {/* 照片预览卡 */}
+                {photoProcessing && (
+                  <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-white/10 bg-[#0B0E14] px-3 py-2.5 text-xs text-zinc-300">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#C8FF00]" />
+                    <span>正在压缩餐食照片以加速识图...</span>
+                  </div>
+                )}
+
+                {foodPhoto && !photoProcessing && (
+                  <div className="mb-2.5 flex items-center gap-3 rounded-xl border border-[#C8FF00]/30 bg-[#0B0E14] p-2">
+                    <img
+                      src={foodPhoto.dataUrl}
+                      alt="待识别的餐食照片"
+                      className="h-16 w-16 shrink-0 rounded-lg object-cover ring-1 ring-white/15"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-extrabold text-white">已载入餐食照片</div>
+                      <div className="mt-0.5 text-[11px] tabular-nums text-zinc-400">
+                        已自动压缩至 {foodPhoto.sizeKB} KB · 可直接识图
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-zinc-500">
+                        下方可补充说明（如：米饭只吃了一半）
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFoodPhoto(null)}
+                      aria-label="移除照片"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] text-zinc-400 hover:bg-red-500/15 hover:text-red-300 active:scale-90"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+
                 <textarea
                   id="ai-diet-meal-input"
-                  rows={3}
+                  rows={foodPhoto ? 2 : 3}
                   value={foodQuery}
                   onChange={(e) => {
                     setFoodQuery(e.target.value);
@@ -333,16 +453,20 @@ export default function AiDietModal({
                     }
                   }}
                   disabled={foodLoading}
-                  placeholder="例如：一碗兰州牛肉面加了一份牛肉 + 一个茶叶蛋 + 半瓶无糖乌龙茶"
+                  placeholder={
+                    foodPhoto
+                      ? '选填补充说明：例如“米饭只吃一半、汤没喝、无糖可乐”'
+                      : '例如：一碗兰州牛肉面加了一份牛肉 + 一个茶叶蛋 + 半瓶无糖乌龙茶'
+                  }
                   className="w-full resize-none rounded-xl border border-white/12 bg-[#0B0E14] px-3 py-2.5 text-xs font-medium leading-relaxed text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00] disabled:opacity-60"
                 />
 
                 <button
                   type="button"
-                  disabled={!hasApiKey || foodLoading || !foodQuery.trim()}
+                  disabled={!hasApiKey || foodLoading || photoProcessing || (!foodQuery.trim() && !foodPhoto)}
                   onClick={handleEstimateMeal}
                   className={`mt-2.5 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-xs font-black transition-all active:scale-[0.98] ${
-                    !hasApiKey || foodLoading || !foodQuery.trim()
+                    !hasApiKey || foodLoading || photoProcessing || (!foodQuery.trim() && !foodPhoto)
                       ? 'cursor-not-allowed bg-white/10 text-zinc-500'
                       : 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_16px_rgba(200,255,0,0.25)]'
                   }`}
@@ -350,12 +474,16 @@ export default function AiDietModal({
                   {foodLoading ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>DeepSeek 正在估算热量与蛋白...</span>
+                      <span>
+                        {foodPhoto
+                          ? 'DeepSeek 正在识图估算热量与蛋白...'
+                          : 'DeepSeek 正在估算热量与蛋白...'}
+                      </span>
                     </>
                   ) : (
                     <>
                       <Sparkles className="h-4 w-4" />
-                      <span>AI 估算这顿热量</span>
+                      <span>{foodPhoto ? 'AI 识图估算热量' : 'AI 估算这顿热量'}</span>
                     </>
                   )}
                 </button>

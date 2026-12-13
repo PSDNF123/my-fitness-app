@@ -9,16 +9,19 @@ import {
   Loader2,
   KeyRound,
   AlertTriangle,
+  Camera,
+  Image as ImageIcon,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateFoodEntry,
   findFoodById,
   FOOD_CATEGORIES,
   FOOD_LIBRARY,
 } from '../data/foods';
-import { estimateFoodWithAi } from '../utils/deepseek';
+import { estimateFoodWithAi, estimateFoodWithAiImage } from '../utils/deepseek';
 import { MEAL_TYPES } from '../utils/dietStore';
+import { compressImageFileToDataUrl } from '../utils/image';
 
 const FILTER_CATEGORIES = ['全部', ...FOOD_CATEGORIES];
 const GRAM_PRESETS = [50, 100, 150, 200];
@@ -43,12 +46,16 @@ export default function FoodPickerModal({
   const [selectedFood, setSelectedFood] = useState(null);
   const [amountInput, setAmountInput] = useState('100');
 
-  // 手动快记与 AI 估算状态
+  // 手动快记与 AI 估算（文本 + 拍照识图）状态
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
   const [aiQuery, setAiQuery] = useState('');
+  const [aiPhoto, setAiPhoto] = useState(null); // { dataUrl, sizeKB }
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
   const [aiNote, setAiNote] = useState('');
-  const [isAiEstimated, setIsAiEstimated] = useState(false);
+  const [aiEstimateKind, setAiEstimateKind] = useState(''); // '' | 'text' | 'image'
 
   const [manualName, setManualName] = useState('');
   const [manualCalories, setManualCalories] = useState('');
@@ -67,10 +74,12 @@ export default function FoodPickerModal({
       setSelectedFood(null);
       setAmountInput('100');
       setAiQuery('');
+      setAiPhoto(null);
+      setPhotoProcessing(false);
       setAiLoading(false);
       setAiError('');
       setAiNote('');
-      setIsAiEstimated(false);
+      setAiEstimateKind('');
       setManualName('');
       setManualCalories('');
       setManualProtein('');
@@ -125,30 +134,56 @@ export default function FoodPickerModal({
     });
   };
 
+  const handlePickPhotoFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+
+    setPhotoProcessing(true);
+    setAiError('');
+    try {
+      const compressed = await compressImageFileToDataUrl(file, {
+        maxSide: 1024,
+        quality: 0.76,
+      });
+      setAiPhoto({ dataUrl: compressed.dataUrl, sizeKB: compressed.sizeKB });
+    } catch (err) {
+      setAiError(err?.message || '图片处理失败，请重试。');
+    } finally {
+      setPhotoProcessing(false);
+    }
+  };
+
   const handleAiEstimate = async () => {
     if (!hasApiKey) {
       onRequireApiKey?.();
       return;
     }
     const cleaned = aiQuery.trim();
-    if (!cleaned || aiLoading) return;
+    if ((!cleaned && !aiPhoto) || aiLoading || photoProcessing) return;
 
     setAiLoading(true);
     setAiError('');
     setManualError('');
 
     try {
-      const estimated = await estimateFoodWithAi({
-        apiKey,
-        description: cleaned,
-      });
+      const estimated = aiPhoto
+        ? await estimateFoodWithAiImage({
+            apiKey,
+            imageDataUrl: aiPhoto.dataUrl,
+            description: cleaned,
+          })
+        : await estimateFoodWithAi({
+            apiKey,
+            description: cleaned,
+          });
       setManualName(estimated.name);
       setManualCalories(String(estimated.calories));
       setManualProtein(String(estimated.protein));
       setManualCarbs(String(estimated.carbs));
       setManualFat(String(estimated.fat));
       setAiNote(estimated.note || '已自动回填热量与三大营养素，可按需微调');
-      setIsAiEstimated(true);
+      setAiEstimateKind(aiPhoto ? 'image' : 'text');
     } catch (err) {
       setAiError(err?.message || 'AI 估算失败，请稍后重试。');
     } finally {
@@ -188,7 +223,12 @@ export default function FoodPickerModal({
       mealType,
       foodId: null,
       name: trimmedName,
-      amountText: isAiEstimated ? 'AI 估算' : '手动估算',
+      amountText:
+        aiEstimateKind === 'image'
+          ? 'AI 识图'
+          : aiEstimateKind === 'text'
+            ? 'AI 估算'
+            : '手动估算',
       calories: Math.round(calNum),
       protein: Math.round(proNum * 10) / 10,
       carbs: Math.round(carbsNum * 10) / 10,
@@ -513,20 +553,88 @@ export default function FoodPickerModal({
           /* 手动快记模式：顶部一句话 AI 估算 + 可微调营养表单 */
           <form onSubmit={handleSubmitManual} className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 space-y-3.5 overflow-y-auto px-4 pt-1 pb-4">
-              {/* 一句话 AI 估算热量模块 */}
+              {/* 拍照识图 / 一句话 AI 估算热量模块 */}
               <div className="rounded-2xl border border-[#C8FF00]/25 bg-gradient-to-br from-[#161D2A] to-[#111620] p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5 text-[#C8FF00]" />
-                    <span className="text-xs font-extrabold text-white">一句话 AI 估算热量</span>
+                    <span className="text-xs font-extrabold text-white">拍照识图 / 一句话估算</span>
                   </div>
                   <span className="rounded bg-[#C8FF00]/12 px-1.5 py-0.5 text-[10px] font-bold text-[#C8FF00]">
-                    DeepSeek
+                    {aiPhoto ? 'deepseek-flash' : 'DeepSeek'}
                   </span>
                 </div>
 
                 {hasApiKey ? (
                   <>
+                    <div className="mb-2 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={aiLoading || photoProcessing}
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="flex h-8 items-center justify-center gap-1 rounded-xl border border-[#C8FF00]/30 bg-[#C8FF00]/10 text-[11px] font-extrabold text-[#C8FF00] active:scale-95 disabled:opacity-50"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>拍照识热量</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiLoading || photoProcessing}
+                        onClick={() => galleryInputRef.current?.click()}
+                        className="flex h-8 items-center justify-center gap-1 rounded-xl border border-white/10 bg-[#0B0E14] text-[11px] font-bold text-zinc-200 active:scale-95 disabled:opacity-50"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                        <span>相册选图</span>
+                      </button>
+                    </div>
+
+                    <input
+                      ref={cameraInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handlePickPhotoFile}
+                      className="hidden"
+                    />
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePickPhotoFile}
+                      className="hidden"
+                    />
+
+                    {photoProcessing && (
+                      <div className="mb-2 flex items-center gap-2 rounded-xl border border-white/10 bg-[#0B0E14] px-2.5 py-2 text-[11px] text-zinc-300">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
+                        <span>正在压缩餐食图片...</span>
+                      </div>
+                    )}
+
+                    {aiPhoto && !photoProcessing && (
+                      <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#C8FF00]/30 bg-[#0B0E14] p-1.5">
+                        <img
+                          src={aiPhoto.dataUrl}
+                          alt="待识别餐食"
+                          className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-bold text-white">已载入照片</div>
+                          <div className="text-[10px] tabular-nums text-zinc-400">
+                            {aiPhoto.sizeKB} KB · 点下方按钮识图回填
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAiPhoto(null)}
+                          aria-label="移除照片"
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] text-zinc-400 hover:text-red-300 active:scale-90"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     <textarea
                       rows={2}
                       value={aiQuery}
@@ -541,7 +649,11 @@ export default function FoodPickerModal({
                         }
                       }}
                       disabled={aiLoading}
-                      placeholder="如：半份黄焖鸡米饭 + 一个卤蛋 + 一杯无糖美式"
+                      placeholder={
+                        aiPhoto
+                          ? '选填补充说明（如：米饭只吃一半、无糖）'
+                          : '如：半份黄焖鸡米饭 + 一个卤蛋 + 一杯无糖美式'
+                      }
                       className="w-full resize-none rounded-xl border border-white/12 bg-[#0B0E14] px-3 py-2 text-xs font-medium leading-relaxed text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00] disabled:opacity-60"
                     />
                     <div className="mt-2 flex items-center justify-between gap-2">
@@ -550,10 +662,10 @@ export default function FoodPickerModal({
                       </span>
                       <button
                         type="button"
-                        disabled={aiLoading || !aiQuery.trim()}
+                        disabled={aiLoading || photoProcessing || (!aiQuery.trim() && !aiPhoto)}
                         onClick={handleAiEstimate}
                         className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-black transition-all active:scale-95 ${
-                          aiLoading || !aiQuery.trim()
+                          aiLoading || photoProcessing || (!aiQuery.trim() && !aiPhoto)
                             ? 'cursor-not-allowed bg-white/10 text-zinc-500'
                             : 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.25)]'
                         }`}
@@ -561,12 +673,12 @@ export default function FoodPickerModal({
                         {aiLoading ? (
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            <span>估算中...</span>
+                            <span>{aiPhoto ? '识图中...' : '估算中...'}</span>
                           </>
                         ) : (
                           <>
                             <Sparkles className="h-3.5 w-3.5" />
-                            <span>AI 估算</span>
+                            <span>{aiPhoto ? 'AI 识图估算' : 'AI 估算'}</span>
                           </>
                         )}
                       </button>

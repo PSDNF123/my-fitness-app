@@ -7,6 +7,8 @@ const LEGACY_API_KEY_STORAGE_KEY = 'ironlog_deepseek_api_key_v1';
 
 export const DEEPSEEK_API_URL = 'https://api.deepseek.com/chat/completions';
 export const DEEPSEEK_MODEL = 'deepseek-chat';
+// DeepSeek 官方原生多模态视觉模型（支持图片输入与 JSON Mode）
+export const DEEPSEEK_VISION_MODEL = 'deepseek-flash';
 const DEFAULT_TIMEOUT_MS = 35000;
 
 /**
@@ -167,19 +169,20 @@ function parseJsonContent(rawText) {
 export async function callDeepSeekJson({
   apiKey,
   messages,
+  model = DEEPSEEK_MODEL,
   temperature = 0.35,
   maxTokens = 1600,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   const resolvedKey = String(apiKey !== undefined ? apiKey : loadDeepSeekApiKey()).trim();
   if (!resolvedKey) {
-    throw new DeepSeekError('请先在「我的」页面配置 DeepSeek API Key。', {
+    throw new DeepSeekError('请先在「我的」页面填入 API Key。', {
       code: 'MISSING_KEY',
     });
   }
 
   const payload = {
-    model: DEEPSEEK_MODEL,
+    model,
     messages,
     temperature,
     max_tokens: maxTokens,
@@ -631,7 +634,7 @@ export async function requestAiCoach({ apiKey, userPrompt, contextPayload, allEx
 严格遵守以下规则：
 1. 必须仅输出合法 JSON 对象，禁止输出任何 Markdown 或多余文字。
 2. analysis 必须简洁干练，分点短句（3~5 条，每条不超过 45 字），直接引用用户数据给具体建议（如某动作加片 2.5kg、补足蛋白质等），绝不写长篇废话。
-3. 仅当用户需求涉及「生成新计划 / 优化调整当前计划 / 替换动作或增减组数」时才返回 planAction；纯分析/答疑类请求（如只问瓶颈与加片建议）且无需改模板时，planAction 设为 null（若觉得微调当前计划确实有帮助也可附带 planAction）。
+3. 【严格防误触】仅当用户明确要求「新建计划 / 生成分化 / 优化或修改当前计划 / 替换动作 / 增减组数」时才返回 planAction；如果用户只是询问动作规范、发力技巧、呼吸方法、疼痛排查、加片思路或纯问答咨询，必须将 planAction 设为 null，严禁强行弹出修改训练计划！
 4. 生成或调整计划中的每个动作，必须**优先从 exerciseCatalog 清单（格式 "id|名称|肌群"）中选取完全一致的 exerciseId 与 name**；仅当动作库确实没有合适动作时才留空 exerciseId。
 5. 如果用户要求多天分化（如一周4练上下肢分化），请在 planAction.plans 数组中返回对应的多套计划（如4套），mode 设为 "create"，并从以下主题色中挑选：#C8FF00, #00E5FF, #FF6B00, #FF3366, #A855F7, #FFB800。
 6. 单次训练计划通常 4~6 个动作，defaultSets 通常 3~5 组。
@@ -702,6 +705,107 @@ ${JSON.stringify(contextPayload)}`;
 }
 
 /**
+ * 纯「咨询问答 / 聊天」模式（例如询问动作规范、呼吸发力、加片瓶颈、恢复营养）
+ * 硬约束：绝不返回 planAction，不会触发任何修改/新建训练计划窗口
+ */
+export async function requestAiCoachChat({
+  apiKey,
+  userPrompt,
+  historyTurns = [],
+  contextPayload,
+}) {
+  const cleaned = String(userPrompt || '').trim();
+  if (!cleaned) {
+    throw new DeepSeekError('请输入你想咨询的问题。', { code: 'EMPTY_INPUT' });
+  }
+
+  // 聊天问答只附带精简训练/饮食摘要（去掉庞大的 exerciseCatalog，省 Token 又提速）
+  const slimContext = {
+    todayDate: contextPayload?.todayDate,
+    currentPlanName: contextPayload?.currentPlanName,
+    recentWorkouts: (contextPayload?.recentWorkouts || []).slice(0, 8),
+    dietLast7Days: contextPayload?.dietLast7Days,
+  };
+
+  const systemPrompt = `你是「极简健身」App 的专业力量训练与运动科学教练，当前处于【纯咨询问答模式】。
+职责：清晰解答用户的动作规范、发力技巧、呼吸节奏、关节保护、加片瓶颈或饮食恢复问题。
+
+严格规则：
+1. 必须仅输出合法 JSON 对象，严禁输出 Markdown 或多余文字。
+2. 回答务实精炼、直击要害，不要写长篇官话；如涉及用户训练/饮食数据请结合引用。
+3. 严禁要求修改或生成训练计划模板（本模式只答疑，不修改计划）。
+
+输出 JSON 结构：
+{
+  "headline": "一句话核心回答（30字以内）",
+  "points": [
+    "关键要点1（如动作步骤/发力感受/纠错点，50字以内）",
+    "关键要点2",
+    "关键要点3"
+  ],
+  "caution": "可选：1条最常见错误或安全提醒（没有则留空字符串）"
+}`;
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: `【背景：用户近期训练与饮食摘要 JSON】\n${JSON.stringify(slimContext)}`,
+    },
+    {
+      role: 'assistant',
+      content: JSON.stringify({
+        headline: '已了解你的近期训练与饮食情况，请直接提问。',
+        points: [],
+        caution: '',
+      }),
+    },
+  ];
+
+  // 附带最近 3 轮对话上下文以支持连续追问
+  const recentHistory = Array.isArray(historyTurns) ? historyTurns.slice(-3) : [];
+  recentHistory.forEach((turn) => {
+    if (turn?.question) {
+      messages.push({ role: 'user', content: String(turn.question) });
+    }
+    if (turn?.answer) {
+      messages.push({
+        role: 'assistant',
+        content: JSON.stringify({
+          headline: turn.answer.headline || '',
+          points: turn.answer.points || [],
+          caution: turn.answer.caution || '',
+        }),
+      });
+    }
+  });
+
+  messages.push({ role: 'user', content: cleaned });
+
+  const raw = await callDeepSeekJson({
+    apiKey,
+    messages,
+    temperature: 0.4,
+    maxTokens: 900,
+    timeoutMs: 30000,
+  });
+
+  const headline = String(raw.headline || raw.summary || '').trim() || '教练解答';
+  const points = Array.isArray(raw.points)
+    ? raw.points.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 6)
+    : Array.isArray(raw.analysis)
+      ? raw.analysis.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+  const caution = String(raw.caution || raw.warning || '').trim();
+
+  return {
+    headline,
+    points,
+    caution,
+  };
+}
+
+/**
  * 饮食「一句话 AI 估算热量与三大营养素」
  */
 export async function estimateFoodWithAi({ apiKey, description }) {
@@ -747,6 +851,82 @@ export async function estimateFoodWithAi({ apiKey, description }) {
   const carbs = Math.max(0, roundOne(raw.carbs));
   const fat = Math.max(0, roundOne(raw.fat));
   const name = String(raw.name || cleaned).trim().slice(0, 30);
+  const note = String(raw.note || '').trim();
+
+  return {
+    name,
+    calories,
+    protein,
+    carbs,
+    fat,
+    note,
+  };
+}
+
+/**
+ * 饮食「拍照 / 选图 AI 识图估算热量与三大营养素」（使用 DeepSeek 原生视觉模型 deepseek-flash）
+ */
+export async function estimateFoodWithAiImage({ apiKey, imageDataUrl, description = '' }) {
+  const imgUrl = String(imageDataUrl || '').trim();
+  if (!imgUrl || !imgUrl.startsWith('data:image/')) {
+    throw new DeepSeekError('请先拍摄或选择一张清晰的餐食照片。', {
+      code: 'EMPTY_INPUT',
+    });
+  }
+
+  const hint = String(description || '').trim();
+
+  const systemPrompt = `你是专业中国饮食视觉营养师，擅长通过餐食照片识别菜品、目测中式常见份量（碗/盘/杯/勺与烹调油盐）并估算总热量(kcal)及蛋白质、碳水、脂肪(g)。
+
+严格规则：
+1. 必须仅输出合法 json 对象，禁止输出任何 Markdown 或多余文字。
+2. 结合照片中可见的全部食物（含主食、肉蛋、配菜、酱汁与饮品）和用户的补充说明进行综合估算；calories 为非负整数，protein / carbs / fat 保留 1 位小数。
+3. name 凝练简洁（不超过 22 字），方便直接记入饮食账单。
+4. note 用一句话拆解你识别到的食物与份量依据（不超过 50 字）。
+
+输出 json 结构示例：
+{
+  "name": "烤鸡胸肉沙拉+半碗糙米饭",
+  "calories": 540,
+  "protein": 42.5,
+  "carbs": 52.0,
+  "fat": 16.5,
+  "note": "识别到鸡胸约150g、糙米约120g及沙拉酱汁，整体高蛋白中碳"
+}`;
+
+  const userText = hint
+    ? `请识别图片中的食物并按 json 格式估算总热量和三大营养素。用户补充说明：${hint}`
+    : '请识别图片中的食物与大致份量，并按 json 格式估算总热量和三大营养素。';
+
+  const raw = await callDeepSeekJson({
+    apiKey,
+    model: DEEPSEEK_VISION_MODEL,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: userText },
+          {
+            type: 'image_url',
+            image_url: {
+              url: imgUrl,
+              detail: 'auto',
+            },
+          },
+        ],
+      },
+    ],
+    temperature: 0.25,
+    maxTokens: 380,
+    timeoutMs: 40000,
+  });
+
+  const calories = Math.max(0, Math.round(Number(raw.calories) || 0));
+  const protein = Math.max(0, roundOne(raw.protein));
+  const carbs = Math.max(0, roundOne(raw.carbs));
+  const fat = Math.max(0, roundOne(raw.fat));
+  const name = String(raw.name || hint || '拍照识别餐食').trim().slice(0, 30);
   const note = String(raw.note || '').trim();
 
   return {

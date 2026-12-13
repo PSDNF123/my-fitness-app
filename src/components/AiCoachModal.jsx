@@ -12,9 +12,17 @@ import {
   UtensilsCrossed,
   Layers,
   RotateCcw,
+  MessageSquare,
+  ClipboardList,
+  ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildCoachContext, requestAiCoach } from '../utils/deepseek';
+import {
+  buildCoachContext,
+  requestAiCoach,
+  requestAiCoachChat,
+} from '../utils/deepseek';
 
 function formatTargetSetsPreview(targetSets) {
   if (!Array.isArray(targetSets) || targetSets.length === 0) return '';
@@ -74,12 +82,24 @@ export default function AiCoachModal({
   onGoConfigureKey,
   onClose,
 }) {
-  const [promptInput, setPromptInput] = useState('');
-  const [lastPrompt, setLastPrompt] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [errorCode, setErrorCode] = useState('');
-  const [result, setResult] = useState(null);
+  // 'chat'（纯咨询问答，绝不弹修改计划） | 'plan'（制定 / 调整训练计划）
+  const [coachMode, setCoachMode] = useState('chat');
+
+  // === 咨询问答模式状态 ===
+  const [chatInput, setChatInput] = useState('');
+  const [chatTurns, setChatTurns] = useState([]); // [{ id, question, answer: { headline, points, caution } }]
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatPendingQ, setChatPendingQ] = useState('');
+  const [chatError, setChatError] = useState('');
+  const [chatErrorCode, setChatErrorCode] = useState('');
+
+  // === 制定/调整计划模式状态 ===
+  const [planInput, setPlanInput] = useState('');
+  const [lastPlanPrompt, setLastPlanPrompt] = useState('');
+  const [planLoading, setPlanLoading] = useState(false);
+  const [planError, setPlanError] = useState('');
+  const [planErrorCode, setPlanErrorCode] = useState('');
+  const [planResult, setPlanResult] = useState(null);
   const [appliedLabel, setAppliedLabel] = useState('');
 
   const scrollAreaRef = useRef(null);
@@ -99,55 +119,135 @@ export default function AiCoachModal({
     [workoutPlans, activePlan, workoutHistory, dietHistory, dietTargets, allExercises, todayDate]
   );
 
-  const quickChips = useMemo(
+  const chatQuickChips = useMemo(
     () => [
       {
-        label: '分析瓶颈与加片建议',
-        prompt:
-          '请分析我近 14~30 天的训练记录和近 7 天饮食均值，指出当前瓶颈或薄弱环节，并给出具体动作的加片/次数进阶建议。',
+        label: '平板卧推怎么发力不伤肩？',
+        prompt: '请告诉我平板杠铃卧推的标准动作规范、沉肩收肩胛要点，以及怎么避免肩前束代偿？',
       },
       {
-        label: '优化当前计划',
-        prompt: `请评估并优化我当前的「${activePlan?.name || '当前'}」训练计划（动作组合、先后顺序与组数是否合理），给出可直接应用到当前计划的调整版本。`,
+        label: '深蹲/硬拉核心怎么绷紧？',
+        prompt: '深蹲和罗马尼亚硬拉时怎么正确瓦式呼吸绷紧核心，防止下背酸痛？',
+      },
+      {
+        label: '分析近期瓶颈与加片建议',
+        prompt:
+          '请分析我近 14~30 天的训练记录，指出哪些动作该尝试加片或调次数，只给分析建议，不用改计划。',
+      },
+      {
+        label: '训练与饮食恢复点评',
+        prompt:
+          '结合我近 7 天的热量、蛋白质摄入和近期训练频率，评估目前恢复与营养是否匹配？',
+      },
+    ],
+    []
+  );
+
+  const planQuickChips = useMemo(
+    () => [
+      {
+        label: `优化当前「${activePlan?.name || '当前'}」计划`,
+        prompt: `请评估并优化我当前的「${activePlan?.name || '当前'}」训练计划（动作组合、先后顺序、组数与每组建议重量/次数），返回可直接应用到当前计划的方案。`,
       },
       {
         label: '生成一周 4 练上下肢分化',
         prompt:
-          '请结合我现有动作库，生成一套科学的一周 4 练上下肢分化计划（上肢A、下肢A、上肢B、下肢B），优先使用动作库中已有动作，直接返回可新建的计划方案。',
+          '请结合我现有动作库与近期力量水平，生成一套科学的一周 4 练上下肢分化计划（上肢A、下肢A、上肢B、下肢B），优先使用动作库中已有动作，并给出每组建议重量与次数。',
       },
       {
-        label: '训练与饮食匹配点评',
+        label: '生成三分化推拉腿计划',
         prompt:
-          '请结合我近 7 天的热量、蛋白质摄入和近期训练频率，评估恢复与营养是否匹配，并给出下两周执行重点。',
+          '请结合我的动作库，生成一套标准三分化推/拉/腿训练计划（3套），包含每组建议重量与次数。',
+      },
+      {
+        label: '45分钟高效肩臂强化',
+        prompt:
+          '请为我新建一套 45 分钟内可完成的肩部+手臂高效强化训练计划（5个动作），给出每组建议重量和次数。',
       },
     ],
     [activePlan?.name]
   );
 
-  // 每次打开抽屉时仅清理临时错误，保留本次对话内刚生成的结果方便查看
   useEffect(() => {
     if (isOpen) {
-      setError('');
-      setErrorCode('');
+      setChatError('');
+      setChatErrorCode('');
+      setPlanError('');
+      setPlanErrorCode('');
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const runCoachRequest = async (text) => {
+  // === 执行纯咨询问答请求（绝不返回计划修改卡片） ===
+  const runChatRequest = async (text) => {
     const cleaned = String(text || '').trim();
-    if (!cleaned || loading) return;
+    if (!cleaned || chatLoading) return;
 
     if (!hasApiKey) {
-      setError('尚未配置 DeepSeek API Key，请先前往「我的」页面填写。');
-      setErrorCode('MISSING_KEY');
+      setChatError('请先在「我的」页面填入 API Key。');
+      setChatErrorCode('MISSING_KEY');
       return;
     }
 
-    setLastPrompt(cleaned);
-    setLoading(true);
-    setError('');
-    setErrorCode('');
+    setChatPendingQ(cleaned);
+    setChatInput('');
+    setChatLoading(true);
+    setChatError('');
+    setChatErrorCode('');
+
+    setTimeout(() => {
+      scrollAreaRef.current?.scrollTo({
+        top: scrollAreaRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+    }, 50);
+
+    try {
+      const answer = await requestAiCoachChat({
+        apiKey,
+        userPrompt: cleaned,
+        historyTurns: chatTurns,
+        contextPayload: contextBundle.payload,
+      });
+      setChatTurns((prev) => [
+        ...prev,
+        {
+          id: `turn-${Date.now()}`,
+          question: cleaned,
+          answer,
+        },
+      ]);
+      setChatPendingQ('');
+      setTimeout(() => {
+        scrollAreaRef.current?.scrollTo({
+          top: scrollAreaRef.current.scrollHeight,
+          behavior: 'smooth',
+        });
+      }, 60);
+    } catch (err) {
+      setChatError(err?.message || 'AI 问答请求失败，请稍后重试。');
+      setChatErrorCode(err?.code || '');
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
+  // === 执行制定 / 调整计划请求 ===
+  const runPlanRequest = async (text) => {
+    const cleaned = String(text || '').trim();
+    if (!cleaned || planLoading) return;
+
+    if (!hasApiKey) {
+      setPlanError('请先在「我的」页面填入 API Key。');
+      setPlanErrorCode('MISSING_KEY');
+      return;
+    }
+
+    setLastPlanPrompt(cleaned);
+    setPlanLoading(true);
+    setPlanError('');
+    setPlanErrorCode('');
     setAppliedLabel('');
 
     try {
@@ -157,26 +257,30 @@ export default function AiCoachModal({
         contextPayload: contextBundle.payload,
         allExercises,
       });
-      setResult(response);
-      setPromptInput('');
+      setPlanResult(response);
+      setPlanInput('');
       setTimeout(() => {
         scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       }, 60);
     } catch (err) {
-      setError(err?.message || 'AI 教练请求失败，请稍后重试。');
-      setErrorCode(err?.code || '');
+      setPlanError(err?.message || 'AI 教练请求失败，请稍后重试。');
+      setPlanErrorCode(err?.code || '');
     } finally {
-      setLoading(false);
+      setPlanLoading(false);
     }
   };
 
   const handleSubmitForm = (e) => {
     e.preventDefault();
-    runCoachRequest(promptInput);
+    if (coachMode === 'chat') {
+      runChatRequest(chatInput);
+    } else {
+      runPlanRequest(planInput);
+    }
   };
 
   const handleClickCreatePlans = () => {
-    const plans = result?.planAction?.plans || [];
+    const plans = planResult?.planAction?.plans || [];
     if (plans.length === 0) return;
     onCreatePlans?.(plans);
     setAppliedLabel(plans.length > 1 ? `已新建 ${plans.length} 套计划` : `已新建「${plans[0].name}」`);
@@ -184,19 +288,22 @@ export default function AiCoachModal({
   };
 
   const handleClickApplyCurrent = () => {
-    const firstPlan = result?.planAction?.plans?.[0];
+    const firstPlan = planResult?.planAction?.plans?.[0];
     if (!firstPlan || !activePlan) return;
     onApplyToCurrentPlan?.(firstPlan);
     setAppliedLabel(`已更新「${activePlan.name}」`);
     onClose?.();
   };
 
-  const planAction = result?.planAction || null;
+  const planAction = planResult?.planAction || null;
   const proposedPlans = planAction?.plans || [];
   const isSinglePlanProposal = proposedPlans.length === 1;
   const singleDiff = isSinglePlanProposal
     ? computePlanDiff(proposedPlans[0], activePlan)
     : null;
+
+  const isCurrentLoading = coachMode === 'chat' ? chatLoading : planLoading;
+  const currentInputVal = coachMode === 'chat' ? chatInput : planInput;
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/80 backdrop-blur-sm">
@@ -219,7 +326,7 @@ export default function AiCoachModal({
         </div>
 
         {/* 抽屉头部 */}
-        <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 pt-1 pb-3">
+        <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Sparkles className="h-4 w-4 text-[#C8FF00]" />
@@ -229,7 +336,9 @@ export default function AiCoachModal({
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              自动结合训练历史、饮食均值与动作库，先预览再确认写入
+              {coachMode === 'chat'
+                ? '纯答疑聊天：问动作规范/加片思路，绝不弹改计划窗'
+                : '计划生成与优化：先预览动作与组数数值，确认后再写入'}
             </p>
           </div>
 
@@ -241,6 +350,36 @@ export default function AiCoachModal({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* 顶部双模式切换：咨询问答 | 制定/调整计划 */}
+        <div className="border-b border-white/[0.08] px-4 pb-3">
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/[0.08] bg-[#141923] p-1">
+            <button
+              type="button"
+              onClick={() => setCoachMode('chat')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold transition-all active:scale-[0.98] ${
+                coachMode === 'chat'
+                  ? 'bg-[#C8FF00] text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>咨询问答</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCoachMode('plan')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold transition-all active:scale-[0.98] ${
+                coachMode === 'plan'
+                  ? 'bg-[#C8FF00] text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>制定 / 调整计划</span>
+            </button>
+          </div>
         </div>
 
         {/* 上下文摘要条 */}
@@ -255,10 +394,12 @@ export default function AiCoachModal({
               ? `7日均 ${contextBundle.meta.avgCalories}kcal / ${contextBundle.meta.avgProteinG}g蛋白`
               : '近7天暂无饮食记录'}
           </span>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 tabular-nums text-zinc-300">
-            <Layers className="h-3 w-3 text-zinc-400" />
-            动作库 {contextBundle.meta.catalogCount} 项
-          </span>
+          {coachMode === 'plan' && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 tabular-nums text-zinc-300">
+              <Layers className="h-3 w-3 text-zinc-400" />
+              动作库 {contextBundle.meta.catalogCount} 项
+            </span>
+          )}
         </div>
 
         {/* 主内容滚动区 */}
@@ -270,318 +411,470 @@ export default function AiCoachModal({
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-extrabold text-amber-200">
-                    尚未配置 DeepSeek API Key
+                    请先在「我的」页面填入 API Key
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-amber-200/80">
-                    请在「我的」页面填入你的 DeepSeek API Key（仅存本机，不随备份导出），即可解锁 AI 分析与计划生成。
+                    密钥仅存于本机独立空间，升级与备份均不丢失或泄露。
                   </p>
                   <button
                     type="button"
                     onClick={onGoConfigureKey}
                     className="mt-2.5 h-8 rounded-xl bg-amber-400 px-3 text-xs font-black text-zinc-950 active:scale-95"
                   >
-                    去「我的」页面配置
+                    去「我的」页面填写
                   </button>
                 </div>
               </div>
             </div>
           )}
 
-          {/* 快捷指令胶囊 */}
-          <div>
-            <div className="mb-2 text-[11px] font-bold text-zinc-400">快捷指令</div>
-            <div className="flex flex-wrap gap-2">
-              {quickChips.map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => {
-                    setPromptInput(chip.prompt);
-                    runCoachRequest(chip.prompt);
-                  }}
-                  className="rounded-full border border-white/12 bg-[#161C28] px-3 py-1.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/50 hover:text-[#C8FF00] active:scale-95 disabled:opacity-50"
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 加载中状态 */}
-          {loading && (
-            <div className="rounded-3xl border border-[#C8FF00]/25 bg-[#131823] p-5 text-center">
-              <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#C8FF00]" />
-              <div className="mt-2.5 text-sm font-extrabold text-white">
-                AI 教练正在分析你的训练与饮食数据...
+          {coachMode === 'chat' ? (
+            /* ================= 模式一：纯咨询问答（动作规范/加片/发力/恢复，绝不改计划） ================= */
+            <>
+              <div className="flex items-center justify-between">
+                <div className="text-[11px] font-bold text-zinc-400">常问问题（纯答疑，不修改计划）</div>
+                {chatTurns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatTurns([]);
+                      setChatError('');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>清空对话</span>
+                  </button>
+                )}
               </div>
-              <p className="mt-1 line-clamp-2 text-[11px] text-zinc-400">
-                当前指令：{lastPrompt}
-              </p>
-            </div>
-          )}
 
-          {/* 错误提示 */}
-          {!loading && error && (
-            <div className="rounded-2xl border border-red-500/35 bg-red-500/12 p-3.5">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold leading-relaxed text-red-200">{error}</div>
-                  <div className="mt-2.5 flex items-center gap-2">
-                    {lastPrompt && (
-                      <button
-                        type="button"
-                        onClick={() => runCoachRequest(lastPrompt)}
-                        className="inline-flex h-8 items-center gap-1 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-[11px] font-bold text-white active:scale-95"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>重试</span>
-                      </button>
-                    )}
-                    {(errorCode === 'AUTH_INVALID' ||
-                      errorCode === 'INSUFFICIENT_BALANCE' ||
-                      errorCode === 'MISSING_KEY') && (
-                      <button
-                        type="button"
-                        onClick={onGoConfigureKey}
-                        className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#C8FF00] px-3 text-[11px] font-black text-zinc-950 active:scale-95"
-                      >
-                        去检查 API Key
-                      </button>
-                    )}
+              <div className="flex flex-wrap gap-2">
+                {chatQuickChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    disabled={chatLoading}
+                    onClick={() => runChatRequest(chip.prompt)}
+                    className="rounded-full border border-white/12 bg-[#161C28] px-3 py-1.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/50 hover:text-[#C8FF00] active:scale-95 disabled:opacity-50"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* 聊天记录流 */}
+              {chatTurns.length > 0 ? (
+                <div className="space-y-3">
+                  {chatTurns.map((turn) => (
+                    <div key={turn.id} className="space-y-2">
+                      {/* 用户提问气泡 */}
+                      <div className="flex justify-end">
+                        <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-[#C8FF00] px-3.5 py-2 text-xs font-extrabold leading-relaxed text-zinc-950">
+                          {turn.question}
+                        </div>
+                      </div>
+
+                      {/* 教练解答卡片 */}
+                      <div className="rounded-2xl rounded-tl-md border border-white/10 bg-[#131823] p-3.5">
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#C8FF00]/15 text-[#C8FF00]">
+                            <Sparkles className="h-3 w-3" />
+                          </span>
+                          <div className="text-xs font-black leading-snug text-white">
+                            {turn.answer.headline}
+                          </div>
+                        </div>
+
+                        {turn.answer.points?.length > 0 && (
+                          <ul className="mt-2.5 space-y-1.5">
+                            {turn.answer.points.map((pt, idx) => (
+                              <li
+                                key={idx}
+                                className="flex items-start gap-2 rounded-xl border border-white/[0.05] bg-[#0D1119] px-2.5 py-2 text-xs leading-relaxed text-zinc-200"
+                              >
+                                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#C8FF00]/15 text-[10px] font-black tabular-nums text-[#C8FF00]">
+                                  {idx + 1}
+                                </span>
+                                <span>{pt}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+
+                        {turn.answer.caution && (
+                          <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-2.5 py-2 text-[11px] font-semibold leading-snug text-amber-200">
+                            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                            <span>避坑提醒：{turn.answer.caution}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                !chatLoading &&
+                !chatError &&
+                hasApiKey && (
+                  <div className="rounded-3xl border border-dashed border-white/10 bg-[#0D1119]/70 px-4 py-6 text-center">
+                    <MessageSquare className="mx-auto h-6 w-6 text-[#C8FF00]/80" />
+                    <p className="mt-2 text-xs font-bold text-zinc-200">
+                      随时提问动作规范、发力感觉或加片思路
+                    </p>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      此模式专注聊天答疑，不会弹出或修改你的任何训练计划
+                    </p>
+                  </div>
+                )
+              )}
+
+              {/* 问答加载中 */}
+              {chatLoading && (
+                <div className="space-y-2">
+                  {chatPendingQ && (
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-[#C8FF00]/85 px-3.5 py-2 text-xs font-extrabold leading-relaxed text-zinc-950">
+                        {chatPendingQ}
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2.5 rounded-2xl border border-[#C8FF00]/25 bg-[#131823] px-3.5 py-3 text-xs font-bold text-zinc-200">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#C8FF00]" />
+                    <span>教练正在整理专业解答...</span>
                   </div>
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
-          {/* AI 分析结果与计划预览卡片 */}
-          {!loading && result && (
-            <div className="space-y-3.5">
-              {/* 1. 简洁点评卡片 */}
-              <section className="rounded-3xl border border-white/10 bg-[#131823] p-4">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#C8FF00]/15 text-[#C8FF00]">
-                    <Sparkles className="h-3.5 w-3.5" />
-                  </span>
-                  <h3 className="text-sm font-black text-white">{result.summary}</h3>
-                </div>
-
-                {result.analysis?.length > 0 && (
-                  <ul className="mt-3 space-y-2">
-                    {result.analysis.map((line, idx) => (
-                      <li
-                        key={idx}
-                        className="flex items-start gap-2 rounded-xl border border-white/[0.05] bg-[#0D1119] px-3 py-2 text-xs leading-relaxed text-zinc-200"
-                      >
-                        <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#C8FF00]/15 text-[10px] font-black tabular-nums text-[#C8FF00]">
-                          {idx + 1}
-                        </span>
-                        <span>{line}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* 2. 可视化动作/组数变更预览卡片（先预览再确认，绝不静默覆盖） */}
-              {planAction && proposedPlans.length > 0 && (
-                <section className="rounded-3xl border border-[#C8FF00]/30 bg-gradient-to-b from-[#161D2A] to-[#111620] p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-[#C8FF00]/15 px-1.5 py-0.5 text-[10px] font-black text-[#C8FF00]">
-                          变更预览
-                        </span>
-                        <h3 className="text-sm font-black text-white">
-                          {proposedPlans.length > 1
-                            ? `建议新建 ${proposedPlans.length} 套训练计划`
-                            : planAction.mode === 'update_current' && activePlan
-                              ? `建议调整「${activePlan.name}」`
-                              : `建议方案：${proposedPlans[0].name}`}
-                        </h3>
+              {/* 问答错误 */}
+              {!chatLoading && chatError && (
+                <div className="rounded-2xl border border-red-500/35 bg-red-500/12 p-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold leading-relaxed text-red-200">
+                        {chatError}
                       </div>
-                      {planAction.reason && (
-                        <p className="mt-1 text-[11px] leading-snug text-zinc-400">
-                          {planAction.reason}
-                        </p>
-                      )}
+                      <div className="mt-2.5 flex items-center gap-2">
+                        {chatPendingQ && (
+                          <button
+                            type="button"
+                            onClick={() => runChatRequest(chatPendingQ)}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-[11px] font-bold text-white active:scale-95"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>重试</span>
+                          </button>
+                        )}
+                        {(chatErrorCode === 'AUTH_INVALID' ||
+                          chatErrorCode === 'INSUFFICIENT_BALANCE' ||
+                          chatErrorCode === 'MISSING_KEY') && (
+                          <button
+                            type="button"
+                            onClick={onGoConfigureKey}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#C8FF00] px-3 text-[11px] font-black text-zinc-950 active:scale-95"
+                          >
+                            去检查 API Key
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
+                </div>
+              )}
+            </>
+          ) : (
+            /* ================= 模式二：制定 / 调整训练计划（带预览与自动预填数值） ================= */
+            <>
+              <div>
+                <div className="mb-2 text-[11px] font-bold text-zinc-400">计划快捷指令</div>
+                <div className="flex flex-wrap gap-2">
+                  {planQuickChips.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      disabled={planLoading}
+                      onClick={() => {
+                        setPlanInput(chip.prompt);
+                        runPlanRequest(chip.prompt);
+                      }}
+                      className="rounded-full border border-white/12 bg-[#161C28] px-3 py-1.5 text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/50 hover:text-[#C8FF00] active:scale-95 disabled:opacity-50"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                  {/* 预览计划明细 */}
-                  <div className="mt-3 space-y-3">
-                    {proposedPlans.map((plan, pIdx) => {
-                      const showDiff = isSinglePlanProposal && singleDiff;
-                      const rows = showDiff ? singleDiff.items : plan.exercises;
+              {planLoading && (
+                <div className="rounded-3xl border border-[#C8FF00]/25 bg-[#131823] p-5 text-center">
+                  <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#C8FF00]" />
+                  <div className="mt-2.5 text-sm font-extrabold text-white">
+                    AI 教练正在生成训练方案与建议重量...
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[11px] text-zinc-400">
+                    当前指令：{lastPlanPrompt}
+                  </p>
+                </div>
+              )}
 
-                      return (
-                        <div
-                          key={`${plan.name}-${pIdx}`}
-                          className="rounded-2xl border border-white/[0.08] bg-[#0C1017] p-3"
-                        >
-                          <div className="mb-2.5 flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: plan.color }}
-                              />
-                              <span className="truncate text-xs font-black text-white">
-                                {plan.name}
-                              </span>
-                            </div>
-                            <span className="shrink-0 text-[11px] font-semibold tabular-nums text-zinc-400">
-                              {plan.exercises.length} 动作 ·{' '}
-                              {plan.exercises.reduce((s, e) => s + e.defaultSets, 0)} 组
+              {!planLoading && planError && (
+                <div className="rounded-2xl border border-red-500/35 bg-red-500/12 p-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold leading-relaxed text-red-200">
+                        {planError}
+                      </div>
+                      <div className="mt-2.5 flex items-center gap-2">
+                        {lastPlanPrompt && (
+                          <button
+                            type="button"
+                            onClick={() => runPlanRequest(lastPlanPrompt)}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-[11px] font-bold text-white active:scale-95"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>重试</span>
+                          </button>
+                        )}
+                        {(planErrorCode === 'AUTH_INVALID' ||
+                          planErrorCode === 'INSUFFICIENT_BALANCE' ||
+                          planErrorCode === 'MISSING_KEY') && (
+                          <button
+                            type="button"
+                            onClick={onGoConfigureKey}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#C8FF00] px-3 text-[11px] font-black text-zinc-950 active:scale-95"
+                          >
+                            去检查 API Key
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!planLoading && planResult && (
+                <div className="space-y-3.5">
+                  {/* 简洁点评卡片 */}
+                  <section className="rounded-3xl border border-white/10 bg-[#131823] p-4">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#C8FF00]/15 text-[#C8FF00]">
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </span>
+                      <h3 className="text-sm font-black text-white">{planResult.summary}</h3>
+                    </div>
+
+                    {planResult.analysis?.length > 0 && (
+                      <ul className="mt-3 space-y-2">
+                        {planResult.analysis.map((line, idx) => (
+                          <li
+                            key={idx}
+                            className="flex items-start gap-2 rounded-xl border border-white/[0.05] bg-[#0D1119] px-3 py-2 text-xs leading-relaxed text-zinc-200"
+                          >
+                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#C8FF00]/15 text-[10px] font-black tabular-nums text-[#C8FF00]">
+                              {idx + 1}
                             </span>
+                            <span>{line}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  {/* 可视化计划变更预览卡片（仅当 AI 确实产出计划变更方案时显示） */}
+                  {planAction && proposedPlans.length > 0 && (
+                    <section className="rounded-3xl border border-[#C8FF00]/30 bg-gradient-to-b from-[#161D2A] to-[#111620] p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-[#C8FF00]/15 px-1.5 py-0.5 text-[10px] font-black text-[#C8FF00]">
+                              变更预览
+                            </span>
+                            <h3 className="text-sm font-black text-white">
+                              {proposedPlans.length > 1
+                                ? `建议新建 ${proposedPlans.length} 套训练计划`
+                                : planAction.mode === 'update_current' && activePlan
+                                  ? `建议调整「${activePlan.name}」`
+                                  : `建议方案：${proposedPlans[0].name}`}
+                            </h3>
                           </div>
-
-                          <div className="space-y-1.5">
-                            {rows.map((ex, eIdx) => (
-                              <div
-                                key={`${ex.name}-${eIdx}`}
-                                className="flex items-start justify-between gap-2 rounded-xl border border-white/[0.05] bg-[#131823] px-2.5 py-2"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-[10px] font-bold tabular-nums text-zinc-500">
-                                      {eIdx + 1}.
-                                    </span>
-                                    <span className="text-xs font-bold text-zinc-100">
-                                      {ex.name}
-                                    </span>
-                                    {showDiff && ex.diffStatus === 'added' && (
-                                      <span className="rounded bg-[#C8FF00]/18 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8FF00]">
-                                        新增
-                                      </span>
-                                    )}
-                                    {showDiff && ex.diffStatus === 'sets_changed' && (
-                                      <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-amber-300">
-                                        组数 {ex.prevSets}→{ex.defaultSets}
-                                      </span>
-                                    )}
-                                    {!ex.matchedLibrary && (
-                                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-                                        自定义
-                                      </span>
-                                    )}
-                                  </div>
-                                  {ex.targetSets?.length > 0 && (
-                                    <div className="mt-1 pl-3.5 text-[11px] font-semibold tabular-nums text-[#C8FF00]/90">
-                                      {formatTargetSetsPreview(ex.targetSets)}
-                                    </div>
-                                  )}
-                                  {ex.advice && (
-                                    <div className="mt-0.5 pl-3.5 text-[11px] text-zinc-400">
-                                      {ex.advice}
-                                    </div>
-                                  )}
-                                </div>
-
-                                <span className="shrink-0 rounded-lg bg-white/[0.06] px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-zinc-200">
-                                  {ex.defaultSets} 组
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* 单套计划与当前模板对比时，展示将被移除的动作提示 */}
-                          {showDiff && singleDiff.removed.length > 0 && (
-                            <div className="mt-2 rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-1.5 text-[11px] text-zinc-500">
-                              若应用到当前计划，将替换/移除：
-                              <span className="text-zinc-300">
-                                {singleDiff.removed.map((r) => r.name).join('、')}
-                              </span>
-                            </div>
+                          {planAction.reason && (
+                            <p className="mt-1 text-[11px] leading-snug text-zinc-400">
+                              {planAction.reason}
+                            </p>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
+                      </div>
 
-                  {/* 确认写入操作区 */}
-                  {appliedLabel ? (
-                    <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/15 py-2.5 text-xs font-extrabold text-emerald-300">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>{appliedLabel}</span>
-                    </div>
-                  ) : isSinglePlanProposal ? (
-                    <div className="mt-3.5 space-y-2">
-                      {planAction.mode === 'update_current' && activePlan ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={handleClickApplyCurrent}
-                            className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5 stroke-[2.6]" />
-                            <span>应用到当前计划「{activePlan.name}」</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleClickCreatePlans}
-                            className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>改为一键新建计划</span>
-                          </button>
-                        </>
+                      <div className="mt-3 space-y-3">
+                        {proposedPlans.map((plan, pIdx) => {
+                          const showDiff = isSinglePlanProposal && singleDiff;
+                          const rows = showDiff ? singleDiff.items : plan.exercises;
+
+                          return (
+                            <div
+                              key={`${plan.name}-${pIdx}`}
+                              className="rounded-2xl border border-white/[0.08] bg-[#0C1017] p-3"
+                            >
+                              <div className="mb-2.5 flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: plan.color }}
+                                  />
+                                  <span className="truncate text-xs font-black text-white">
+                                    {plan.name}
+                                  </span>
+                                </div>
+                                <span className="shrink-0 text-[11px] font-semibold tabular-nums text-zinc-400">
+                                  {plan.exercises.length} 动作 ·{' '}
+                                  {plan.exercises.reduce((s, e) => s + e.defaultSets, 0)} 组
+                                </span>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                {rows.map((ex, eIdx) => (
+                                  <div
+                                    key={`${ex.name}-${eIdx}`}
+                                    className="flex items-start justify-between gap-2 rounded-xl border border-white/[0.05] bg-[#131823] px-2.5 py-2"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] font-bold tabular-nums text-zinc-500">
+                                          {eIdx + 1}.
+                                        </span>
+                                        <span className="text-xs font-bold text-zinc-100">
+                                          {ex.name}
+                                        </span>
+                                        {showDiff && ex.diffStatus === 'added' && (
+                                          <span className="rounded bg-[#C8FF00]/18 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8FF00]">
+                                            新增
+                                          </span>
+                                        )}
+                                        {showDiff && ex.diffStatus === 'sets_changed' && (
+                                          <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-amber-300">
+                                            组数 {ex.prevSets}→{ex.defaultSets}
+                                          </span>
+                                        )}
+                                        {!ex.matchedLibrary && (
+                                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+                                            自定义
+                                          </span>
+                                        )}
+                                      </div>
+                                      {ex.targetSets?.length > 0 && (
+                                        <div className="mt-1 pl-3.5 text-[11px] font-semibold tabular-nums text-[#C8FF00]/90">
+                                          {formatTargetSetsPreview(ex.targetSets)}
+                                        </div>
+                                      )}
+                                      {ex.advice && (
+                                        <div className="mt-0.5 pl-3.5 text-[11px] text-zinc-400">
+                                          {ex.advice}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <span className="shrink-0 rounded-lg bg-white/[0.06] px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-zinc-200">
+                                      {ex.defaultSets} 组
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+
+                              {showDiff && singleDiff.removed.length > 0 && (
+                                <div className="mt-2 rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-1.5 text-[11px] text-zinc-500">
+                                  若应用到当前计划，将替换/移除：
+                                  <span className="text-zinc-300">
+                                    {singleDiff.removed.map((r) => r.name).join('、')}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {appliedLabel ? (
+                        <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/15 py-2.5 text-xs font-extrabold text-emerald-300">
+                          <CheckCircle2 className="h-4 w-4" />
+                          <span>{appliedLabel}</span>
+                        </div>
+                      ) : isSinglePlanProposal ? (
+                        <div className="mt-3.5 space-y-2">
+                          {planAction.mode === 'update_current' && activePlan ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={handleClickApplyCurrent}
+                                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5 stroke-[2.6]" />
+                                <span>应用到当前计划「{activePlan.name}」</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleClickCreatePlans}
+                                className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>改为一键新建计划</span>
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={handleClickCreatePlans}
+                                className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
+                              >
+                                <Plus className="h-4 w-4 stroke-[2.8]" />
+                                <span>一键新建计划「{proposedPlans[0].name}」</span>
+                              </button>
+                              {activePlan && (
+                                <button
+                                  type="button"
+                                  onClick={handleClickApplyCurrent}
+                                  className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  <span>应用到当前计划「{activePlan.name}」</span>
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       ) : (
-                        <>
+                        <div className="mt-3.5">
                           <button
                             type="button"
                             onClick={handleClickCreatePlans}
                             className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
                           >
                             <Plus className="h-4 w-4 stroke-[2.8]" />
-                            <span>一键新建计划「{proposedPlans[0].name}」</span>
+                            <span>一键新建全部 {proposedPlans.length} 套计划</span>
                           </button>
-                          {activePlan && (
-                            <button
-                              type="button"
-                              onClick={handleClickApplyCurrent}
-                              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-[0.98]"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              <span>应用到当前计划「{activePlan.name}」</span>
-                            </button>
-                          )}
-                        </>
+                        </div>
                       )}
-                    </div>
-                  ) : (
-                    <div className="mt-3.5">
-                      <button
-                        type="button"
-                        onClick={handleClickCreatePlans}
-                        className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#C8FF00] text-xs font-black text-zinc-950 shadow-[0_6px_20px_rgba(200,255,0,0.28)] active:scale-[0.98]"
-                      >
-                        <Plus className="h-4 w-4 stroke-[2.8]" />
-                        <span>一键新建全部 {proposedPlans.length} 套计划</span>
-                      </button>
-                    </div>
+
+                      <p className="mt-2 text-center text-[10px] text-zinc-500">
+                        确认后将自动填入每组建议重量与次数，开练直接点 ✓ 打卡即可（仍可随时修改）
+                      </p>
+                    </section>
                   )}
-
-                  <p className="mt-2 text-center text-[10px] text-zinc-500">
-                    确认后将自动填入每组建议重量与次数，开练直接点 ✓ 打卡即可（仍可随时修改）
-                  </p>
-                </section>
+                </div>
               )}
-            </div>
-          )}
 
-          {/* 初始空状态提示 */}
-          {!loading && !result && !error && hasApiKey && (
-            <div className="rounded-3xl border border-dashed border-white/10 bg-[#0D1119]/70 px-4 py-6 text-center">
-              <Sparkles className="mx-auto h-6 w-6 text-[#C8FF00]/80" />
-              <p className="mt-2 text-xs font-bold text-zinc-200">
-                点击上方快捷指令，或在底部输入你的训练诉求
-              </p>
-              <p className="mt-1 text-[11px] text-zinc-500">
-                例如：“卧推卡在 65kg 两周了怎么办？” 或 “帮我设计 45 分钟肩臂强化计划”
-              </p>
-            </div>
+              {!planLoading && !planResult && !planError && hasApiKey && (
+                <div className="rounded-3xl border border-dashed border-white/10 bg-[#0D1119]/70 px-4 py-6 text-center">
+                  <ClipboardList className="mx-auto h-6 w-6 text-[#C8FF00]/80" />
+                  <p className="mt-2 text-xs font-bold text-zinc-200">
+                    点击上方快捷指令，或描述想生成的训练分化
+                  </p>
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    确认前会先展示完整动作与每组预填重量预览，绝不静默覆盖
+                  </p>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -593,23 +886,31 @@ export default function AiCoachModal({
           <div className="flex items-center gap-2">
             <input
               type="text"
-              value={promptInput}
-              onChange={(e) => setPromptInput(e.target.value)}
-              disabled={loading}
-              placeholder="输入问题或计划需求，例如：生成三分化推拉腿..."
+              value={currentInputVal}
+              onChange={(e) =>
+                coachMode === 'chat'
+                  ? setChatInput(e.target.value)
+                  : setPlanInput(e.target.value)
+              }
+              disabled={isCurrentLoading}
+              placeholder={
+                coachMode === 'chat'
+                  ? '问动作规范、呼吸发力、加片瓶颈...（不改计划）'
+                  : '输入计划需求，如：生成一周4练上下肢分化...'
+              }
               className="h-11 min-w-0 flex-1 rounded-2xl border border-white/12 bg-[#0B0E14] px-3.5 text-xs font-medium text-white placeholder-zinc-500 outline-none transition-colors focus:border-[#C8FF00] disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={loading || !promptInput.trim()}
+              disabled={isCurrentLoading || !currentInputVal.trim()}
               aria-label="发送给 AI 教练"
               className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl transition-all active:scale-95 ${
-                loading || !promptInput.trim()
+                isCurrentLoading || !currentInputVal.trim()
                   ? 'cursor-not-allowed bg-white/[0.06] text-zinc-500'
                   : 'bg-[#C8FF00] text-zinc-950 shadow-[0_4px_16px_rgba(200,255,0,0.28)]'
               }`}
             >
-              {loading ? (
+              {isCurrentLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Send className="h-4 w-4 stroke-[2.4]" />
