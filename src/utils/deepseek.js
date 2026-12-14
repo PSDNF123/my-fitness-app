@@ -359,7 +359,7 @@ function parseJsonContent(rawText) {
 }
 
 /**
- * 统一发送 DeepSeek Chat Completions（强制 JSON Mode）
+ * 统一发送 DeepSeek Chat Completions（默认强制 JSON Mode，支持扩展参数如 thinking 开关）
  * - 在安卓 Capacitor 原生容器中优先走 CapacitorHttp，彻底规避 WebView CORS 问题
  * - 在浏览器环境走标准 fetch + AbortController 超时控制
  */
@@ -370,6 +370,8 @@ export async function callDeepSeekJson({
   temperature = 0.35,
   maxTokens = 1600,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  useJsonMode = true,
+  extraBody = null,
 }) {
   const resolvedKey = String(apiKey !== undefined ? apiKey : loadDeepSeekApiKey()).trim();
   if (!resolvedKey) {
@@ -383,7 +385,8 @@ export async function callDeepSeekJson({
     messages,
     temperature,
     max_tokens: maxTokens,
-    response_format: { type: 'json_object' },
+    ...(useJsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...(extraBody && typeof extraBody === 'object' ? extraBody : {}),
   };
 
   const headers = {
@@ -479,7 +482,29 @@ export async function callDeepSeekJson({
     }
   }
 
-  const content = responseData?.choices?.[0]?.message?.content;
+  const choice = responseData?.choices?.[0];
+  const content = choice?.message?.content;
+  const reasoning = choice?.message?.reasoning_content;
+  const finishReason = choice?.finish_reason;
+
+  if (typeof content === 'string' && content.trim()) {
+    return parseJsonContent(content);
+  }
+
+  // 兜底：若思考模型在 content 为空时已将 JSON 写在 reasoning_content 中，尝试挽救解析
+  if (typeof reasoning === 'string' && reasoning.includes('{') && reasoning.includes('}')) {
+    try {
+      return parseJsonContent(reasoning);
+    } catch {
+      // fall through to structured error
+    }
+  }
+
+  if (finishReason === 'length') {
+    throw new DeepSeekError('AI 输出达到长度上限导致内容为空，请重试。', {
+      code: 'EMPTY_RESPONSE',
+    });
+  }
   return parseJsonContent(content);
 }
 
@@ -1428,29 +1453,55 @@ export async function estimateFoodWithAiImage({ apiKey, imageDataUrl, descriptio
     ? `请识别图片中的食物并按 json 格式估算总热量和三大营养素。用户补充说明：${hint}`
     : '请识别图片中的食物与大致份量，并按 json 格式估算总热量和三大营养素。';
 
-  const raw = await callDeepSeekJson({
-    apiKey,
-    model: DEEPSEEK_VISION_MODEL,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: userText },
-          {
-            type: 'image_url',
-            image_url: {
-              url: imgUrl,
-              detail: 'auto',
-            },
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: userText },
+        {
+          type: 'image_url',
+          image_url: {
+            url: imgUrl,
+            detail: 'auto',
           },
-        ],
-      },
-    ],
-    temperature: 0.25,
-    maxTokens: 380,
-    timeoutMs: 40000,
-  });
+        },
+      ],
+    },
+  ];
+
+  // deepseek-flash 默认开启深度思考（reasoning_content 会与 content 共享 max_tokens），
+  // 拍照识图场景显式关闭 thinking 并放大 maxTokens，彻底避免思考耗尽额度导致 content 为空。
+  let raw;
+  try {
+    raw = await callDeepSeekJson({
+      apiKey,
+      model: DEEPSEEK_VISION_MODEL,
+      messages,
+      temperature: 0.25,
+      maxTokens: 1200,
+      timeoutMs: 45000,
+      useJsonMode: true,
+      extraBody: { thinking: { type: 'disabled' } },
+    });
+  } catch (err) {
+    // 自动 1 次容错重试：规避 DeepSeek JSON Mode 偶发返回空白字符（U+0020）或网关参数差异
+    const retryable =
+      err instanceof DeepSeekError &&
+      (err.code === 'EMPTY_RESPONSE' || err.code === 'INVALID_JSON' || err.code === 'BAD_REQUEST');
+    if (!retryable) throw err;
+
+    raw = await callDeepSeekJson({
+      apiKey,
+      model: DEEPSEEK_VISION_MODEL,
+      messages,
+      temperature: 0.25,
+      maxTokens: 2400,
+      timeoutMs: 50000,
+      useJsonMode: false,
+      extraBody: err.code === 'BAD_REQUEST' ? null : { thinking: { type: 'disabled' } },
+    });
+  }
 
   const calories = Math.max(0, Math.round(Number(raw.calories) || 0));
   const protein = Math.max(0, roundOne(raw.protein));
