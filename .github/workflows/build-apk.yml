@@ -7,6 +7,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -75,3 +78,25 @@ jobs:
           name: MyFitness-debug-apk
           path: MyFitness-debug.apk
           retention-days: 30
+
+      - name: Publish GitHub Release for in-app auto-update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          NOTES_FILE="$RUNNER_TEMP/release_notes.txt"
+          {
+            echo "- ${COMMIT_MSG}"
+            echo "- 构建版本：${TAG}（versionCode $((GITHUB_RUN_NUMBER + 10))，提交 ${GITHUB_SHA::7}）"
+            echo "- 已启用固定签名，下载后直接覆盖安装即可，保留本机训练与饮食记录及 API Key"
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MyFitness-debug.apk --clobber
+          else
+            gh release create "$TAG" MyFitness-debug.apk \
+              --title "极简健身 ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+          fi

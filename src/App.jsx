@@ -1,4 +1,5 @@
 import { KeyRound } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AiCoachModal from './components/AiCoachModal';
 import AiDietModal from './components/AiDietModal';
@@ -14,6 +15,7 @@ import ProfileView from './components/ProfileView';
 import RestTimerBar from './components/RestTimerBar';
 import Toast from './components/Toast';
 import TrainingView, { REST_PRESETS } from './components/TrainingView';
+import UpdateModal from './components/UpdateModal';
 import {
   loadCoachProfile,
   loadDeepSeekApiKey,
@@ -59,6 +61,7 @@ import {
   saveSessionState,
   saveWorkoutPlans,
 } from './utils/storage';
+import { checkForAppUpdate, skipUpdateVersion } from './utils/updater';
 
 export default function App() {
   const todayDate = getTodayDateKey();
@@ -102,6 +105,12 @@ export default function App() {
   const [aiKeyPromptOpen, setAiKeyPromptOpen] = useState(false);
   const [focusApiKeySignal, setFocusApiKeySignal] = useState(0);
 
+  // 零后端自动更新状态（基于 GitHub Releases）
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState(null);
+
   const [isPlanManagerOpen, setIsPlanManagerOpen] = useState(false);
   const [tutorialExercise, setTutorialExercise] = useState(null);
   const [customModalState, setCustomModalState] = useState({
@@ -135,6 +144,73 @@ export default function App() {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // 安卓原生端启动 2 秒后自动静默检查 GitHub Releases 新版本（6 小时节流）
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await checkForAppUpdate({ force: false });
+        if (cancelled || res?.skippedByCooldown) return;
+        if (res?.hasUpdate) {
+          setUpdateInfo(res);
+          if (!res.isSkipped) {
+            setUpdateModalOpen(true);
+          }
+        }
+      } catch {
+        // 静默检查失败不打扰用户正常使用
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  const handleManualCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatusMsg(null);
+    try {
+      const res = await checkForAppUpdate({ force: true });
+      if (res?.hasUpdate) {
+        setUpdateInfo(res);
+        setUpdateStatusMsg({
+          type: 'update',
+          text: `发现新版本 v${res.latestVersion}，点击上方按钮或弹窗即可拉取下载。`,
+        });
+        setUpdateModalOpen(true);
+      } else if (res?.noReleaseYet) {
+        setUpdateStatusMsg({
+          type: 'ok',
+          text: `当前版本 v${res.currentVersion}，云端尚未发布新 Release。`,
+        });
+      } else {
+        setUpdateStatusMsg({
+          type: 'ok',
+          text: `当前已是最新版本（v${res.currentVersion}）。`,
+        });
+      }
+    } catch (err) {
+      setUpdateStatusMsg({
+        type: 'error',
+        text: err?.message || '检查更新失败，请稍后重试。',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate]);
+
+  const handleSkipUpdateVersion = useCallback(
+    (tagName) => {
+      if (tagName) skipUpdateVersion(tagName);
+      setUpdateModalOpen(false);
+      showToast('已忽略该版本提醒，后续有更新会再提示你', 'info');
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     saveWorkoutPlans(workoutPlans);
@@ -1204,6 +1280,11 @@ export default function App() {
             deepseekApiKey={deepseekApiKey}
             focusApiKeySignal={focusApiKeySignal}
             hasActiveTimer={hasActiveTimer}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updateStatusMsg={updateStatusMsg}
+            onCheckAppUpdate={handleManualCheckUpdate}
+            onOpenUpdateModal={() => setUpdateModalOpen(true)}
             onSaveDeepSeekApiKey={handleSaveDeepSeekApiKey}
             onRestoreBackup={handleRestoreBackup}
             onShowToast={showToast}
@@ -1370,6 +1451,14 @@ export default function App() {
           onShowToast={showToast}
           onGoConfigureKey={handleGoConfigureKey}
           onClose={() => setAiCoachState((prev) => ({ ...prev, isOpen: false, startWizard: false }))}
+        />
+        {/* 发现新版本更新提示弹窗 */}
+        <UpdateModal
+          isOpen={updateModalOpen}
+          updateInfo={updateInfo}
+          onSkipVersion={handleSkipUpdateVersion}
+          onShowToast={showToast}
+          onClose={() => setUpdateModalOpen(false)}
         />
       </div>
     </div>

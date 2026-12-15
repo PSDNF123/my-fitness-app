@@ -22,8 +22,10 @@ import {
   Wifi,
   Pencil,
   Trash2,
+  Rocket,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   computeTrainingStats,
   hasCompletedTrainingOnDate,
@@ -37,6 +39,7 @@ import {
   parseAndValidateBackup,
 } from '../utils/backup';
 import { testDeepSeekConnection } from '../utils/deepseek';
+import { APP_VERSION, APP_VERSION_CODE } from '../utils/updater';
 
 const WEEKDAY_HEADERS = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -71,6 +74,11 @@ export default function ProfileView({
   deepseekApiKey = '',
   focusApiKeySignal = 0,
   hasActiveTimer,
+  updateInfo = null,
+  checkingUpdate = false,
+  updateStatusMsg = null,
+  onCheckAppUpdate,
+  onOpenUpdateModal,
   onSaveDeepSeekApiKey,
   onRestoreBackup,
   onShowToast,
@@ -845,6 +853,76 @@ export default function ProfileView({
             onChange={handleFileChange}
             className="hidden"
           />
+        </section>
+
+        {/* 5. 应用版本与在线自动更新卡片（基于 GitHub Releases 零后端拉取） */}
+        <section className="rounded-3xl border border-white/10 bg-[#131720] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Rocket className="h-4 w-4 text-[#C8FF00]" />
+              <h2 className="text-sm font-extrabold text-white">应用版本与更新</h2>
+            </div>
+            <span className="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[10px] font-extrabold tabular-nums text-zinc-300">
+              v{APP_VERSION} · build {APP_VERSION_CODE}
+            </span>
+          </div>
+
+          <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
+            {Capacitor.isNativePlatform()
+              ? '启动时自动静默检测新版本；已启用固定签名，更新直接覆盖安装不丢数据。'
+              : '直连 GitHub Releases 免登录拉取最新安卓 APK 安装包。'}
+          </p>
+
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={onCheckAppUpdate}
+              className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-[#181E2B] text-xs font-bold text-zinc-200 transition-colors hover:border-[#C8FF00]/45 hover:text-[#C8FF00] active:scale-95 disabled:opacity-60"
+            >
+              {checkingUpdate ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C8FF00]" />
+                  <span>正在检查最新版本...</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 text-[#C8FF00]" />
+                  <span>检查更新</span>
+                </>
+              )}
+            </button>
+
+            {updateInfo?.hasUpdate && (
+              <button
+                type="button"
+                onClick={onOpenUpdateModal}
+                className="flex h-10 shrink-0 items-center justify-center gap-1 rounded-xl bg-[#C8FF00] px-3.5 text-xs font-black text-zinc-950 shadow-[0_4px_14px_rgba(200,255,0,0.28)] active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5 stroke-[2.6]" />
+                <span>更新 v{updateInfo.latestVersion}</span>
+              </button>
+            )}
+          </div>
+
+          {updateStatusMsg && (
+            <div
+              className={`mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] font-bold leading-snug ${
+                updateStatusMsg.type === 'update'
+                  ? 'border-[#C8FF00]/35 bg-[#C8FF00]/10 text-[#D8FF5C]'
+                  : updateStatusMsg.type === 'error'
+                    ? 'border-red-500/35 bg-red-500/12 text-red-300'
+                    : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+              }`}
+            >
+              {updateStatusMsg.type === 'error' ? (
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{updateStatusMsg.text}</span>
+            </div>
+          )}
         </section>
       </main>
 

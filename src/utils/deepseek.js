@@ -318,9 +318,28 @@ function extractErrorMessage(data) {
   return '';
 }
 
-function parseJsonContent(rawText) {
+function extractMessageText(rawContent) {
+  if (typeof rawContent === 'string') return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          if (typeof part.text === 'string') return part.text;
+          if (typeof part.content === 'string') return part.content;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function parseJsonContent(rawText, diagnosticHint = '') {
+  const suffix = diagnosticHint ? `（${diagnosticHint}）` : '';
   if (typeof rawText !== 'string' || !rawText.trim()) {
-    throw new DeepSeekError('AI 返回内容为空，请重试。', { code: 'EMPTY_RESPONSE' });
+    throw new DeepSeekError(`AI 返回内容为空，请重试。${suffix}`, { code: 'EMPTY_RESPONSE' });
   }
 
   let cleaned = rawText.trim();
@@ -339,6 +358,19 @@ function parseJsonContent(rawText) {
     }
     return parsed;
   } catch {
+    // 尝试提取被 ```json ... ``` 包裹的最后一个代码块
+    const codeBlocks = [...cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+    for (let i = codeBlocks.length - 1; i >= 0; i -= 1) {
+      try {
+        const blockParsed = JSON.parse(codeBlocks[i][1].trim());
+        if (blockParsed && typeof blockParsed === 'object' && !Array.isArray(blockParsed)) {
+          return blockParsed;
+        }
+      } catch {
+        // continue
+      }
+    }
+
     // 尝试截取首尾大括号作为兜底
     const firstBrace = cleaned.indexOf('{');
     const lastBrace = cleaned.lastIndexOf('}');
@@ -352,7 +384,7 @@ function parseJsonContent(rawText) {
         // fall through
       }
     }
-    throw new DeepSeekError('AI 返回的 JSON 结构解析失败，请点击重试。', {
+    throw new DeepSeekError(`AI 返回的 JSON 结构解析失败，请点击重试。${suffix}`, {
       code: 'INVALID_JSON',
     });
   }
@@ -360,7 +392,7 @@ function parseJsonContent(rawText) {
 
 /**
  * 统一发送 DeepSeek Chat Completions（默认强制 JSON Mode，支持扩展参数如 thinking 开关）
- * - 在安卓 Capacitor 原生容器中优先走 CapacitorHttp，彻底规避 WebView CORS 问题
+ * - 在安卓 Capacitor 原生容器中优先走 CapacitorHttp（传纯 JSON 字符串避免转义异常），原生返回异常空体时自动回退 fetch
  * - 在浏览器环境走标准 fetch + AbortController 超时控制
  */
 export async function callDeepSeekJson({
@@ -368,6 +400,7 @@ export async function callDeepSeekJson({
   messages,
   model = DEEPSEEK_MODEL,
   temperature = 0.35,
+  omitTemperature = false,
   maxTokens = 1600,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   useJsonMode = true,
@@ -383,18 +416,64 @@ export async function callDeepSeekJson({
   const payload = {
     model,
     messages,
-    temperature,
+    ...(!omitTemperature && temperature !== null && temperature !== undefined
+      ? { temperature }
+      : {}),
     max_tokens: maxTokens,
     ...(useJsonMode ? { response_format: { type: 'json_object' } } : {}),
     ...(extraBody && typeof extraBody === 'object' ? extraBody : {}),
   };
 
+  const payloadJson = JSON.stringify(payload);
+
   const headers = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
     Authorization: `Bearer ${resolvedKey}`,
   };
 
-  let responseData;
+  const executeWebFetch = async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(DEEPSEEK_API_URL, {
+        method: 'POST',
+        headers,
+        body: payloadJson,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      const text = await res.text();
+      let parsedBody = null;
+      try {
+        parsedBody = text ? JSON.parse(text) : null;
+      } catch {
+        parsedBody = text;
+      }
+
+      if (!res.ok) {
+        throw mapHttpError(res.status, extractErrorMessage(parsedBody));
+      }
+
+      return { status: res.status, data: parsedBody };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err instanceof DeepSeekError) throw err;
+      if (err?.name === 'AbortError') {
+        throw new DeepSeekError(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络后重试。`, {
+          code: 'TIMEOUT',
+        });
+      }
+      throw new DeepSeekError('网络连接失败，请检查网络或代理设置后重试。', {
+        code: 'NETWORK_ERROR',
+      });
+    }
+  };
+
+  let httpStatus = 0;
+  let responseData = null;
 
   if (Capacitor.isNativePlatform()) {
     let timeoutId;
@@ -413,7 +492,8 @@ export async function callDeepSeekJson({
         CapacitorHttp.post({
           url: DEEPSEEK_API_URL,
           headers,
-          data: payload,
+          // 直接传序列化后的 JSON 字符串，避免安卓 org.json.JSONObject 对 Base64 data URL 做多余转义
+          data: payloadJson,
           connectTimeout: Math.min(15000, timeoutMs),
           readTimeout: timeoutMs,
         }),
@@ -423,89 +503,105 @@ export async function callDeepSeekJson({
 
       const status = Number(nativeRes?.status) || 0;
       const rawData = nativeRes?.data;
+      httpStatus = status;
 
       if (status < 200 || status >= 300) {
         throw mapHttpError(status, extractErrorMessage(rawData));
       }
 
-      responseData = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
+      if (typeof rawData === 'string') {
+        responseData = rawData.trim() ? JSON.parse(rawData) : null;
+      } else {
+        responseData = rawData;
+      }
     } catch (err) {
       clearTimeout(timeoutId);
       if (err instanceof DeepSeekError) throw err;
-      const msg = String(err?.message || '').toLowerCase();
-      if (msg.includes('timeout') || msg.includes('timed out')) {
-        throw new DeepSeekError(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络后重试。`, {
-          code: 'TIMEOUT',
+      // 若原生桥接对大图/复杂结构发生非 HTTP 异常，尝试回退 WebView fetch（DeepSeek 已支持 https://localhost CORS）
+      try {
+        const fallbackRes = await executeWebFetch();
+        httpStatus = fallbackRes.status;
+        responseData = fallbackRes.data;
+      } catch (fetchErr) {
+        if (fetchErr instanceof DeepSeekError) throw fetchErr;
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('timeout') || msg.includes('timed out')) {
+          throw new DeepSeekError(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络后重试。`, {
+            code: 'TIMEOUT',
+          });
+        }
+        throw new DeepSeekError('网络连接失败，请检查手机网络或稍后重试。', {
+          code: 'NETWORK_ERROR',
         });
       }
-      throw new DeepSeekError('网络连接失败，请检查手机网络或稍后重试。', {
-        code: 'NETWORK_ERROR',
-      });
+    }
+
+    // 若 CapacitorHttp 返回 200 但响应体异常缺失 choices，尝试用 WebView fetch 再取一次
+    if (!responseData || !Array.isArray(responseData?.choices)) {
+      try {
+        const fallbackRes = await executeWebFetch();
+        httpStatus = fallbackRes.status;
+        responseData = fallbackRes.data;
+      } catch {
+        // 保留原始响应进入诊断报错
+      }
     }
   } else {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const webRes = await executeWebFetch();
+    httpStatus = webRes.status;
+    responseData = webRes.data;
+  }
 
-    try {
-      const res = await fetch(DEEPSEEK_API_URL, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const text = await res.text();
-      let parsedBody = null;
-      try {
-        parsedBody = text ? JSON.parse(text) : null;
-      } catch {
-        parsedBody = text;
-      }
-
-      if (!res.ok) {
-        throw mapHttpError(res.status, extractErrorMessage(parsedBody));
-      }
-
-      responseData = parsedBody;
-    } catch (err) {
-      clearTimeout(timeoutId);
-      if (err instanceof DeepSeekError) throw err;
-      if (err?.name === 'AbortError') {
-        throw new DeepSeekError(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络后重试。`, {
-          code: 'TIMEOUT',
-        });
-      }
-      throw new DeepSeekError('网络连接失败，请检查网络或代理设置后重试。', {
-        code: 'NETWORK_ERROR',
-      });
-    }
+  // 部分网关会在 HTTP 200 里包一层 { error: ... }
+  if (responseData && typeof responseData === 'object' && responseData.error && !responseData.choices) {
+    throw mapHttpError(httpStatus || 400, extractErrorMessage(responseData));
   }
 
   const choice = responseData?.choices?.[0];
-  const content = choice?.message?.content;
-  const reasoning = choice?.message?.reasoning_content;
-  const finishReason = choice?.finish_reason;
+  const rawContent = choice?.message?.content;
+  const contentText = extractMessageText(rawContent);
+  const reasoningText = extractMessageText(choice?.message?.reasoning_content);
+  const refusalText = String(choice?.message?.refusal || '').trim();
+  const finishReason = String(choice?.finish_reason || '').trim();
 
-  if (typeof content === 'string' && content.trim()) {
-    return parseJsonContent(content);
+  const actualModel = String(responseData?.model || model || '').slice(0, 32);
+  const completionTokens = responseData?.usage?.completion_tokens;
+  const topKeys =
+    responseData && typeof responseData === 'object'
+      ? Object.keys(responseData).slice(0, 5).join(',')
+      : typeof responseData;
+  const diag = `HTTP ${httpStatus || '?'} · ${actualModel} · reason=${finishReason || 'none'} · out=${
+    completionTokens ?? '?'
+  } · c=${contentText.trim().length}/r=${reasoningText.trim().length} · keys=${topKeys}`;
+
+  if (refusalText || finishReason === 'content_filter') {
+    throw new DeepSeekError(
+      refusalText
+        ? `图片未通过模型安全审核：${refusalText.slice(0, 80)}`
+        : `图片未通过模型安全审核，请换一张清晰餐食照片重试。（${diag}）`,
+      { code: 'CONTENT_FILTER' }
+    );
+  }
+
+  if (contentText.trim()) {
+    return parseJsonContent(contentText, diag);
   }
 
   // 兜底：若思考模型在 content 为空时已将 JSON 写在 reasoning_content 中，尝试挽救解析
-  if (typeof reasoning === 'string' && reasoning.includes('{') && reasoning.includes('}')) {
+  if (reasoningText.includes('{') && reasoningText.includes('}')) {
     try {
-      return parseJsonContent(reasoning);
+      return parseJsonContent(reasoningText, diag);
     } catch {
       // fall through to structured error
     }
   }
 
   if (finishReason === 'length') {
-    throw new DeepSeekError('AI 输出达到长度上限导致内容为空，请重试。', {
+    throw new DeepSeekError(`AI 输出达到长度上限导致内容为空，请重试。（${diag}）`, {
       code: 'EMPTY_RESPONSE',
     });
   }
-  return parseJsonContent(content);
+  return parseJsonContent(contentText, diag);
 }
 
 /**
@@ -1431,77 +1527,84 @@ export async function estimateFoodWithAiImage({ apiKey, imageDataUrl, descriptio
 
   const hint = String(description || '').trim();
 
-  const systemPrompt = `你是专业中国饮食视觉营养师，擅长通过餐食照片识别菜品、目测中式常见份量（碗/盘/杯/勺与烹调油盐）并估算总热量(kcal)及蛋白质、碳水、脂肪(g)。
+  const combinedPrompt = `你是专业中国饮食视觉营养师，请识别图片中所有可见食物（含主食、肉蛋、配菜、酱汁与饮品），目测中式常见份量与烹调油盐，估算总热量(kcal)及蛋白质、碳水、脂肪(g)。
+${hint ? `用户补充说明：${hint}\n` : ''}
+要求：
+1. 仅输出一个合法 json 对象，不要输出其他解释文字。
+2. calories 为非负整数；protein、carbs、fat 保留 1 位小数。
+3. name 不超过 22 字；note 用一句话拆解识别到的食物与份量依据（不超过 50 字）。
 
-严格规则：
-1. 必须仅输出合法 json 对象，禁止输出任何 Markdown 或多余文字。
-2. 结合照片中可见的全部食物（含主食、肉蛋、配菜、酱汁与饮品）和用户的补充说明进行综合估算；calories 为非负整数，protein / carbs / fat 保留 1 位小数。
-3. name 凝练简洁（不超过 22 字），方便直接记入饮食账单。
-4. note 用一句话拆解你识别到的食物与份量依据（不超过 50 字）。
+输出 json 示例：
+{"name":"烤鸡胸肉沙拉+半碗糙米饭","calories":540,"protein":42.5,"carbs":52.0,"fat":16.5,"note":"识别到鸡胸约150g、糙米约120g及沙拉酱汁，整体高蛋白中碳"}`;
 
-输出 json 结构示例：
-{
-  "name": "烤鸡胸肉沙拉+半碗糙米饭",
-  "calories": 540,
-  "protein": 42.5,
-  "carbs": 52.0,
-  "fat": 16.5,
-  "note": "识别到鸡胸约150g、糙米约120g及沙拉酱汁，整体高蛋白中碳"
-}`;
-
-  const userText = hint
-    ? `请识别图片中的食物并按 json 格式估算总热量和三大营养素。用户补充说明：${hint}`
-    : '请识别图片中的食物与大致份量，并按 json 格式估算总热量和三大营养素。';
-
+  // 严格贴合 DeepSeek 官方视觉 API 文档格式：单条 user 消息含 [text, image_url]，不传多余 detail/temperature
   const messages = [
-    { role: 'system', content: systemPrompt },
     {
       role: 'user',
       content: [
-        { type: 'text', text: userText },
+        { type: 'text', text: combinedPrompt },
         {
           type: 'image_url',
           image_url: {
             url: imgUrl,
-            detail: 'auto',
           },
         },
       ],
     },
   ];
 
-  // deepseek-flash 默认开启深度思考（reasoning_content 会与 content 共享 max_tokens），
-  // 拍照识图场景显式关闭 thinking 并放大 maxTokens，彻底避免思考耗尽额度导致 content 为空。
-  let raw;
-  try {
-    raw = await callDeepSeekJson({
-      apiKey,
-      model: DEEPSEEK_VISION_MODEL,
-      messages,
-      temperature: 0.25,
+  // 三级自动兜底策略：
+  // 1) 首选快速无思考 + JSON Mode（2~4秒出结果）
+  // 2) 若空内容/参数异常，切为 reasoning_effort: 'low' + 非严格 JSON Mode + 4096 tokens
+  // 3) 若仍失败，以 DeepSeek 官方最简裸请求（仅 model + messages + max_tokens: 4096）兜底
+  const attempts = [
+    {
       maxTokens: 1200,
       timeoutMs: 45000,
       useJsonMode: true,
+      omitTemperature: true,
       extraBody: { thinking: { type: 'disabled' } },
-    });
-  } catch (err) {
-    // 自动 1 次容错重试：规避 DeepSeek JSON Mode 偶发返回空白字符（U+0020）或网关参数差异
-    const retryable =
-      err instanceof DeepSeekError &&
-      (err.code === 'EMPTY_RESPONSE' || err.code === 'INVALID_JSON' || err.code === 'BAD_REQUEST');
-    if (!retryable) throw err;
-
-    raw = await callDeepSeekJson({
-      apiKey,
-      model: DEEPSEEK_VISION_MODEL,
-      messages,
-      temperature: 0.25,
-      maxTokens: 2400,
-      timeoutMs: 50000,
+    },
+    {
+      maxTokens: 4096,
+      timeoutMs: 55000,
       useJsonMode: false,
-      extraBody: err.code === 'BAD_REQUEST' ? null : { thinking: { type: 'disabled' } },
-    });
+      omitTemperature: true,
+      extraBody: { reasoning_effort: 'low' },
+    },
+    {
+      maxTokens: 4096,
+      timeoutMs: 60000,
+      useJsonMode: false,
+      omitTemperature: true,
+      extraBody: null,
+    },
+  ];
+
+  let raw = null;
+  let lastErr = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    try {
+      raw = await callDeepSeekJson({
+        apiKey,
+        model: DEEPSEEK_VISION_MODEL,
+        messages,
+        ...attempts[i],
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const retryable =
+        err instanceof DeepSeekError &&
+        (err.code === 'EMPTY_RESPONSE' ||
+          err.code === 'INVALID_JSON' ||
+          err.code === 'BAD_REQUEST');
+      if (!retryable || i === attempts.length - 1) {
+        throw err;
+      }
+    }
   }
+  if (!raw && lastErr) throw lastErr;
 
   const calories = Math.max(0, Math.round(Number(raw.calories) || 0));
   const protein = Math.max(0, roundOne(raw.protein));
