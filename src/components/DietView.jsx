@@ -466,7 +466,8 @@ export default function DietView({
                 <input
                   id="target-calories-input"
                   type="number"
-                  inputMode="numeric"
+                  inputMode="decimal"
+                  step="any"
                   min="500"
                   max="10000"
                   value={calInput}
@@ -485,7 +486,8 @@ export default function DietView({
                 <input
                   id="target-protein-input"
                   type="number"
-                  inputMode="numeric"
+                  inputMode="decimal"
+                  step="any"
                   min="20"
                   max="500"
                   value={proInput}
@@ -563,7 +565,8 @@ export default function DietView({
                   <label className="mb-1 block text-xs font-bold text-zinc-300">热量 (kcal)</label>
                   <input
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min="0"
                     value={editCalories}
                     onChange={(e) => {
@@ -578,7 +581,7 @@ export default function DietView({
                   <input
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editProtein}
                     onChange={(e) => {
@@ -596,7 +599,7 @@ export default function DietView({
                   <input
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editCarbs}
                     onChange={(e) => setEditCarbs(e.target.value)}
@@ -608,7 +611,7 @@ export default function DietView({
                   <input
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editFat}
                     onChange={(e) => setEditFat(e.target.value)}

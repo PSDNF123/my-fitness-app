@@ -521,7 +521,7 @@ export default function FoodPickerModal({
                     <input
                       type="number"
                       inputMode="decimal"
-                      step={selectedFood.unitType === 'g' ? '10' : '0.5'}
+                      step="any"
                       min="0"
                       value={amountInput}
                       onChange={(e) => setAmountInput(e.target.value)}
@@ -750,7 +750,8 @@ export default function FoodPickerModal({
                   <input
                     id="manual-food-calories"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min="0"
                     value={manualCalories}
                     onChange={(e) => {
@@ -773,7 +774,7 @@ export default function FoodPickerModal({
                     id="manual-food-protein"
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={manualProtein}
                     onChange={(e) => {
@@ -799,7 +800,7 @@ export default function FoodPickerModal({
                     id="manual-food-carbs"
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={manualCarbs}
                     onChange={(e) => {
@@ -822,7 +823,7 @@ export default function FoodPickerModal({
                     id="manual-food-fat"
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={manualFat}
                     onChange={(e) => {

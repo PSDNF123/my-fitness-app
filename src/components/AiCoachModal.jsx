@@ -1463,7 +1463,8 @@ export default function AiCoachModal({
                           </label>
                           <input
                             type="number"
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            step="any"
                             min="500"
                             max="10000"
                             value={syncCalories}
@@ -1481,7 +1482,8 @@ export default function AiCoachModal({
                           </label>
                           <input
                             type="number"
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            step="any"
                             min="20"
                             max="500"
                             value={syncProtein}

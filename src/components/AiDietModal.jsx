@@ -534,7 +534,8 @@ export default function AiDietModal({
                       </label>
                       <input
                         type="number"
-                        inputMode="numeric"
+                        inputMode="decimal"
+                        step="any"
                         min="0"
                         value={foodResult.calories}
                         onChange={(e) =>
@@ -551,7 +552,7 @@ export default function AiDietModal({
                       <input
                         type="number"
                         inputMode="decimal"
-                        step="0.5"
+                        step="any"
                         min="0"
                         value={foodResult.protein}
                         onChange={(e) =>
@@ -570,7 +571,7 @@ export default function AiDietModal({
                       <input
                         type="number"
                         inputMode="decimal"
-                        step="0.5"
+                        step="any"
                         min="0"
                         value={foodResult.carbs}
                         onChange={(e) =>
@@ -586,7 +587,7 @@ export default function AiDietModal({
                       <input
                         type="number"
                         inputMode="decimal"
-                        step="0.5"
+                        step="any"
                         min="0"
                         value={foodResult.fat}
                         onChange={(e) =>
@@ -678,6 +679,7 @@ export default function AiDietModal({
                     <input
                       type="number"
                       inputMode="decimal"
+                      step="any"
                       min="100"
                       max="240"
                       value={bodyProfile.heightCm}
@@ -693,7 +695,7 @@ export default function AiDietModal({
                     <input
                       type="number"
                       inputMode="decimal"
-                      step="0.1"
+                      step="any"
                       min="30"
                       max="250"
                       value={bodyProfile.weightKg}
@@ -818,7 +820,8 @@ export default function AiDietModal({
                       </label>
                       <input
                         type="number"
-                        inputMode="numeric"
+                        inputMode="decimal"
+                        step="any"
                         min="500"
                         max="10000"
                         value={targetResult.calories}
@@ -835,7 +838,8 @@ export default function AiDietModal({
                       </label>
                       <input
                         type="number"
-                        inputMode="numeric"
+                        inputMode="decimal"
+                        step="any"
                         min="20"
                         max="500"
                         value={targetResult.protein}

@@ -252,7 +252,7 @@ export default function ExerciseCard({
                     <input
                       type="number"
                       inputMode="decimal"
-                      step="0.5"
+                      step="any"
                       min="0"
                       value={setItem.weight}
                       disabled={isDone}

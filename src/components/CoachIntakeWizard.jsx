@@ -368,6 +368,7 @@ export default function CoachIntakeWizard({
                 <input
                   type="number"
                   inputMode="decimal"
+                  step="any"
                   min="100"
                   max="240"
                   value={heightCm}
@@ -386,7 +387,7 @@ export default function CoachIntakeWizard({
                 <input
                   type="number"
                   inputMode="decimal"
-                  step="0.1"
+                  step="any"
                   min="30"
                   max="250"
                   value={weightKg}
